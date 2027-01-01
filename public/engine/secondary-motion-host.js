@@ -5,7 +5,7 @@
 // Loaded by secondary-motion-worker.js. It is a plain module so tests can drive
 // it directly, without a Worker.
 import { Bone, Object3D, Quaternion, Scene, Vector3 } from './vendor/three/build/three.module.js';
-import { QUARTZ_HAIR, SecondaryMotion } from './gakumas-secondary-motion.js?v=20261212-hair-sheet-v1';
+import { QUARTZ_HAIR, SecondaryMotion } from './gakumas-secondary-motion.js?v=20270102-physics-continuity';
 import { NODE_STRIDE, OUTPUT_STRIDE, writeNodeTransforms } from './secondary-motion-snapshot.js?v=20261106-physics-worker-v1';
 
 export function buildMirror({ parents, kinds, names, local }) {
@@ -122,10 +122,13 @@ export class SecondaryMotionHost {
         };
     }
 
-    reset({ epoch, seq, clock, local }) {
+    reset({ epoch, seq, clock, local, settleSteps = 0 }) {
         if (!this.motion) throw new Error('physics worker received reset before bind');
         this.#sync(local);
-        this.motion.reset();
+        // The page settled its own solver from this same pose, so both arrive
+        // at the same state and the hand-over to the worker does not show.
+        if (settleSteps > 0) this.motion.settle(settleSteps);
+        else this.motion.reset();
         const output = this.readOutput();
         return {
             reply: { type: 'result', epoch, seq, clock, output, local, solveMs: 0, runtime: { ...this.motion.runtime }, reset: true },

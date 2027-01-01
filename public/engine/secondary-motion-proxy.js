@@ -244,8 +244,11 @@ export class SecondaryMotionProxy {
     }
 
     #captureOutputs() {
+        this.animationPose = this.#readOutputs(this.animationPose || undefined);
+    }
+
+    #readOutputs(pose = new Float64Array(this.outputBones.length * OUTPUT_STRIDE)) {
         const bones = this.outputBones;
-        const pose = this.animationPose ||= new Float64Array(bones.length * OUTPUT_STRIDE);
         for (let k = 0; k < bones.length; k += 1) {
             const q = bones[k].quaternion;
             const p = bones[k].position;
@@ -253,6 +256,7 @@ export class SecondaryMotionProxy {
             pose[o] = q.x; pose[o + 1] = q.y; pose[o + 2] = q.z; pose[o + 3] = q.w;
             pose[o + 4] = p.x; pose[o + 5] = p.y; pose[o + 6] = p.z;
         }
+        return pose;
     }
 
     #writeOutputs(values, positions) {
@@ -346,19 +350,23 @@ export class SecondaryMotionProxy {
     }
 
     /**
-     * Re-seed the simulation from the current pose. The caller resets the
-     * in-thread solver first, so the bones already show the reset pose and
-     * nothing stale is drawn while the worker catches up.
+     * Re-seed the simulation from the current animated pose.
+     *
+     * `solve` runs the in-thread solver on that pose. What it leaves on the
+     * bones is held until the worker answers; without it those frames would
+     * show the bare animation pose, which reads as hair snapping to attention.
      */
-    reset() {
+    reset({ settleSteps = 0, solve = null } = {}) {
         if (!this.ready) return false;
         this.epoch += 1;
-        this.latest = null;
         this.previous = null;
-        this.#captureOutputs();
         this.pendingStep = 0;
         const local = readNodeTransforms(this.nodes);
-        this.#post({ type: 'reset', epoch: this.epoch, seq: this.seq += 1, clock: this.clock, local });
+        this.#captureOutputs();
+        solve?.();
+        this.latest = this.#readOutputs();
+        this.latestClock = this.clock;
+        this.#post({ type: 'reset', epoch: this.epoch, seq: this.seq += 1, clock: this.clock, local, settleSteps });
         return true;
     }
 

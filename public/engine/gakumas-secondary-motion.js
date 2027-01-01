@@ -1,3 +1,5 @@
+import { Quaternion, Vector3 } from './vendor/three/build/three.module.js';
+
 export const QUARTZ_HAIR = 'ActorAnimationQuartzDriverHairBone';
 export const QUARTZ_SKIRT = 'ActorAnimationQuartzDriverSkirtBone';
 export const QUARTZ_ROTATION = 'ActorAnimationQuartzDriverRotationBone';
@@ -2221,6 +2223,15 @@ function worldPositionOf(bone) {
 
 function worldQuaternionOf(bone) {
     if (!bone) return [0, 0, 0, 1];
+    if (cachesWorldTransform(bone)) {
+        const entry = refreshWorldNode(bone);
+        if (entry.rotationVersion !== entry.version) {
+            bone.matrixWorld.decompose(worldPositionScratch, worldRotationScratch, worldScaleScratch);
+            entry.rotation = readQuat(worldRotationScratch);
+            entry.rotationVersion = entry.version;
+        }
+        return [...entry.rotation];
+    }
     const target = bone.quaternion?.clone?.();
     if (target && typeof bone.getWorldQuaternion === 'function') {
         bone.getWorldQuaternion(target);
@@ -2378,6 +2389,66 @@ function nativeChainMinimumDistance(link, source, target, scaleFactor, tuning) {
 
 function updateWorld(bone) {
     bone?.updateMatrixWorld?.(true);
+    // That walk rewrote matrices behind the cache's back.
+    invalidateWorldCache();
+}
+
+// One fixed step asks for the same few ancestor matrices thousands of times.
+// Each node remembers the local transform and the parent version its world
+// matrix was built from, and is rebuilt only when one of them changed. The
+// arithmetic is Three's own, so cached and uncached results are identical.
+//
+// Entries are trusted only inside one solver call: update(), reset() and every
+// recursive updateWorld() start a new epoch, because the mixer and the renderer
+// write these matrices too.
+const WORLD_CACHE = Symbol('secondaryMotionWorldCache');
+const worldPositionScratch = new Vector3();
+const worldRotationScratch = new Quaternion();
+const worldScaleScratch = new Vector3();
+let worldEpoch = 1;
+let worldVersion = 0;
+
+function invalidateWorldCache() {
+    worldEpoch += 1;
+}
+
+function cachesWorldTransform(node) {
+    return !!node.matrix && typeof node.matrixWorld?.multiplyMatrices === 'function'
+        && typeof node.matrixWorld.decompose === 'function'
+        && !!node.position && !!node.quaternion && !!node.scale;
+}
+
+function refreshWorldNode(node) {
+    const parent = node.parent;
+    // The scene is a container for several stage actors; stop below it.
+    const parentVersion = !parent || parent.isScene || parent.type === 'Scene' || !cachesWorldTransform(parent)
+        ? 0
+        : refreshWorldNode(parent).version;
+    const p = node.position;
+    const q = node.quaternion;
+    const s = node.scale;
+    let entry = node[WORLD_CACHE];
+    if (entry && entry.epoch === worldEpoch && entry.parent === parent && entry.parentVersion === parentVersion
+        && node.matrixAutoUpdate
+        && entry.px === p.x && entry.py === p.y && entry.pz === p.z
+        && entry.qx === q.x && entry.qy === q.y && entry.qz === q.z && entry.qw === q.w
+        && entry.sx === s.x && entry.sy === s.y && entry.sz === s.z) return entry;
+    if (node.matrixAutoUpdate) node.updateMatrix();
+    if (parent?.matrixWorld) node.matrixWorld.multiplyMatrices(parent.matrixWorld, node.matrix);
+    else node.matrixWorld.copy(node.matrix);
+    node.matrixWorldNeedsUpdate = false;
+    if (!entry) {
+        entry = { rotation: null, rotationVersion: 0 };
+        Object.defineProperty(node, WORLD_CACHE, { value: entry });
+    }
+    entry.epoch = worldEpoch;
+    entry.version = worldVersion += 1;
+    entry.parent = parent;
+    entry.parentVersion = parentVersion;
+    entry.px = p.x; entry.py = p.y; entry.pz = p.z;
+    entry.qx = q.x; entry.qy = q.y; entry.qz = q.z; entry.qw = q.w;
+    entry.sx = s.x; entry.sy = s.y; entry.sz = s.z;
+    return entry;
 }
 
 // Updating one bone with updateMatrixWorld(true) also walks every descendant.
@@ -2387,6 +2458,10 @@ function updateWorld(bone) {
 // model reset while avoiding an O(springs * modelSubtree) walk every tick.
 function updateWorldPath(bone) {
     if (!bone?.updateMatrixWorld) return;
+    if (cachesWorldTransform(bone)) {
+        refreshWorldNode(bone);
+        return;
+    }
     const path = [];
     for (let current = bone; current; current = current.parent) {
         path.push(current);
@@ -2550,6 +2625,10 @@ export class SecondaryMotion {
         // runs. update() empties this map, so edits made between frames (tests
         // and setInitialRotation do that) are still picked up on the next one.
         this.dynamicViews = new Map();
+        // Which colliders a spring (or a chain link) can touch, and how, is a
+        // fixed property of the profile. It is worked out once per reset, so
+        // an edit to masks, radii or skip rules needs a reset() to take effect.
+        this.contactPlans = new Map();
         this.nativePrewarmSteps = Number.isFinite(Number(table.nativePrewarmSteps ?? table.prewarmSteps))
             ? Math.max(0, Math.floor(Number(table.nativePrewarmSteps ?? table.prewarmSteps)))
             : table.physicsAlgorithm === RECOVERED_PHYSICS_ALGORITHM ? 30 : 0;
@@ -3006,6 +3085,8 @@ export class SecondaryMotion {
     #traceReset() { if (!this.clothingTrace) return; const e={tick:this.clothingTrace.ticks,bones:this.springs.map(item=>({bone:item.record.bone,origin:worldPositionOf(item.entry.bone),tail:worldPointFromLocal(item.entry.bone,item.tailLocal),quaternion:item.entry.bone.quaternion.toArray()}))}; if(this.clothingTrace.resets.length<8)this.clothingTrace.resets.push(e);else this.clothingTrace.droppedResets++; }
     reset() {
         this.#traceReset();
+        invalidateWorldCache();
+        this.contactPlans.clear();
         this.lastColliderGeometry = null;
         this.fixedRemainder = 0;
         this.fixedInitialized = false;
@@ -3076,6 +3157,7 @@ export class SecondaryMotion {
     update(delta = 1 / 60, options = {}) {
         this.runtime.renderFrames += 1;
         this.dynamicViews.clear();
+        invalidateWorldCache();
         if (!this.enabled) {
             this.#restoreRest();
             this.reset();
@@ -3146,7 +3228,6 @@ export class SecondaryMotion {
         while (elapsed + 1e-7 >= NATIVE_FIXED_STEP && stepCount < maxFixedSteps) {
             const fraction = clampAxis(nextTick / clampedDelta, 0, 1);
             const tickInput = blendPose(this.fixedPreviousInput, this.fixedCurrentInput, fraction);
-            writePose(tickInput);
             this.#runFixedStep(tickInput);
             this.runtime.fixedSteps += 1;
             this.fixedPreviousOutput = this.fixedCurrentOutput || this.#captureOutputPose();
@@ -3156,9 +3237,13 @@ export class SecondaryMotion {
             stepCount += 1;
         }
         // Background actors can intentionally trade temporal fidelity for CPU
-        // time. In that mode the caller asks for one fixed step and drops the
-        // accumulated catch-up debt instead of replaying every skipped tick.
-        this.fixedRemainder = dropRemainder ? 0 : Math.max(0, elapsed);
+        // time. In that mode the caller caps the fixed steps and drops the
+        // whole ticks it could not run. The fraction of a tick always carries
+        // over: a frame shorter than 1/60 s runs no step at all, so zeroing it
+        // froze the simulation on any display faster than 60 Hz.
+        this.fixedRemainder = dropRemainder
+            ? Math.max(0, elapsed) % NATIVE_FIXED_STEP
+            : Math.max(0, elapsed);
         this.fixedPreviousInput = input;
         writePose(input);
         this.#applyQuartz();
@@ -3173,6 +3258,39 @@ export class SecondaryMotion {
             : this.fixedRemainder / NATIVE_FIXED_STEP;
         this.#applyInterpolatedOutput(outputAlpha);
         this.fixedStepCount = stepCount;
+    }
+
+    /**
+     * Re-seed the solver from the current pose and let it come to rest there.
+     *
+     * A bare reset() leaves hair and cloth in the modelling pose, which then
+     * visibly falls into place over the next half second. Use this after a cut
+     * or a seek, where the pose has no history to continue from. Stops early
+     * once no bone turns more than `toleranceDegrees` in a step; returns the
+     * number of steps taken.
+     */
+    settle(maxSteps = 60, toleranceDegrees = 0.02) {
+        this.reset();
+        this.update(NATIVE_FIXED_STEP);
+        if (!this.enabled || !this.springs.length) return 0;
+        const input = this.animationPose;
+        let output = this.fixedCurrentOutput;
+        let steps = 1;
+        for (let moving = true; moving && steps < maxSteps; steps += 1) {
+            this.#runFixedStep(input);
+            this.runtime.fixedSteps += 1;
+            const next = this.#captureOutputPose();
+            const before = output;
+            moving = next.some((entry, index) => quatAngleDegrees(before[index].quaternion, entry.quaternion) > toleranceDegrees);
+            output = next;
+        }
+        this.fixedPreviousOutput = output;
+        this.fixedCurrentOutput = output;
+        writePose(input);
+        this.#applyQuartz();
+        this.#refreshWorld();
+        this.#applyInterpolatedOutput(1);
+        return steps;
     }
 
     #collectFixedBones(root) {
@@ -3867,16 +3985,11 @@ export class SecondaryMotion {
         return { next: corrected, collided: true };
     }
 
-    #resolveStaticCollisionsAt(item, next, worldColliders, restTail, traceBone, traceKey = 'afterCollision', keepLength = true, originOverride = null, contactHistory = item.current) {
-        const dynamicRecord = this.#dynamicView(item);
-        // ActorAnimationSwingSolver does not use the dynamic collider enum to
-        // disable static-body checks. A child setting with type 4 still
-        // supplies collisionMask and collisionRadius to CheckDynamicCollision;
-        // only an empty mask means that this spring has no static contacts.
-        if (!hasStaticSpringCollision(dynamicRecord, this.table)) return { next, collided: false };
-        if (!effectiveSpringCollisionMask(dynamicRecord, this.table)) return { next, collided: false };
-        const before = next;
-        for (const collider of worldColliders) {
+    #staticContactPlan(item, dynamicRecord, worldColliders) {
+        const known = this.contactPlans.get(item);
+        if (known) return known;
+        const plan = [];
+        for (const [order, collider] of worldColliders.entries()) {
             if (!nativeStaticColliderAllowed(dynamicRecord, collider, this.table)) continue;
             if (skipsContralateralLegCollider(item.record.bone, collider.record.bone)) continue;
             if (skipsConfiguredHairStaticCollider(dynamicRecord, collider.record, this.table)) continue;
@@ -3897,6 +4010,64 @@ export class SecondaryMotion {
                 this.table,
                 this.scale,
             );
+            plan.push({ order, clothRadius });
+        }
+        this.contactPlans.set(item, plan);
+        return plan;
+    }
+
+    #chainContactPlan(link, worldColliders) {
+        const known = this.contactPlans.get(link);
+        if (known) return known;
+        const first = link.source;
+        const second = link.target;
+        const firstView = this.#dynamicView(first);
+        const secondView = this.#dynamicView(second);
+        const plan = [];
+        for (const [order, collider] of worldColliders.entries()) {
+            if (!nativeStaticColliderAllowed([firstView, secondView], collider, this.table)) continue;
+            if (skipsContralateralLegChainCollider(
+                first.record.bone,
+                second.record.bone,
+                collider.record.bone,
+            )) continue;
+            if (skipsConfiguredHairStaticCollider(first.record, collider.record, this.table)
+                || skipsConfiguredHairStaticCollider(second.record, collider.record, this.table)) continue;
+            if (skipsConfiguredStaticCollisionPair(first.record, collider.record, this.table)
+                || skipsConfiguredStaticCollisionPair(second.record, collider.record, this.table)) continue;
+            if (skipsHairSpineCollider(first.record.bone, collider.record.bone, this.table)
+                || skipsHairSpineCollider(second.record.bone, collider.record.bone, this.table)) continue;
+            if (skipsConfiguredHairRootCollider(first.record.bone, collider.record.bone, this.table)
+                || skipsConfiguredHairRootCollider(second.record.bone, collider.record.bone, this.table)) continue;
+            if (skipsHairRootFaceCollider(first.record.bone, collider.record.bone)
+                || skipsHairRootFaceCollider(second.record.bone, collider.record.bone)) continue;
+            if (skipsLargeSpineSkirtCollider(first.record.bone, collider.record.bone, collider.mask)
+                || skipsLargeSpineSkirtCollider(second.record.bone, collider.record.bone, collider.mask)) continue;
+            const chainRadius = nativeChainCollisionRadius(
+                link,
+                first.record.bone,
+                second.record.bone,
+                collider.record.bone,
+                this.scale,
+                this.table,
+            );
+            plan.push({ order, chainRadius });
+        }
+        this.contactPlans.set(link, plan);
+        return plan;
+    }
+
+    #resolveStaticCollisionsAt(item, next, worldColliders, restTail, traceBone, traceKey = 'afterCollision', keepLength = true, originOverride = null, contactHistory = item.current) {
+        const dynamicRecord = this.#dynamicView(item);
+        // ActorAnimationSwingSolver does not use the dynamic collider enum to
+        // disable static-body checks. A child setting with type 4 still
+        // supplies collisionMask and collisionRadius to CheckDynamicCollision;
+        // only an empty mask means that this spring has no static contacts.
+        if (!hasStaticSpringCollision(dynamicRecord, this.table)) return { next, collided: false };
+        if (!effectiveSpringCollisionMask(dynamicRecord, this.table)) return { next, collided: false };
+        const before = next;
+        for (const { order, clothRadius } of this.#staticContactPlan(item, dynamicRecord, worldColliders)) {
+            const collider = worldColliders[order];
             // The native Spine2 mask-16 collider is the captured chest
             // capsule. Resolve it with the same outside contact rule as the
             // other body colliders; its long shape is not a hair-volume hint.
@@ -4350,35 +4521,8 @@ export class SecondaryMotion {
             if (!first || !second) continue;
             let positionA = [...first.current];
             let positionB = [...second.current];
-            const firstView = this.#dynamicView(first);
-            const secondView = this.#dynamicView(second);
-            for (const collider of worldColliders) {
-                if (!nativeStaticColliderAllowed([firstView, secondView], collider, this.table)) continue;
-                if (skipsContralateralLegChainCollider(
-                    first.record.bone,
-                    second.record.bone,
-                    collider.record.bone,
-                )) continue;
-                if (skipsConfiguredHairStaticCollider(first.record, collider.record, this.table)
-                    || skipsConfiguredHairStaticCollider(second.record, collider.record, this.table)) continue;
-                if (skipsConfiguredStaticCollisionPair(first.record, collider.record, this.table)
-                    || skipsConfiguredStaticCollisionPair(second.record, collider.record, this.table)) continue;
-                if (skipsHairSpineCollider(first.record.bone, collider.record.bone, this.table)
-                    || skipsHairSpineCollider(second.record.bone, collider.record.bone, this.table)) continue;
-                if (skipsConfiguredHairRootCollider(first.record.bone, collider.record.bone, this.table)
-                    || skipsConfiguredHairRootCollider(second.record.bone, collider.record.bone, this.table)) continue;
-                if (skipsHairRootFaceCollider(first.record.bone, collider.record.bone)
-                    || skipsHairRootFaceCollider(second.record.bone, collider.record.bone)) continue;
-                if (skipsLargeSpineSkirtCollider(first.record.bone, collider.record.bone, collider.mask)
-                    || skipsLargeSpineSkirtCollider(second.record.bone, collider.record.bone, collider.mask)) continue;
-                const chainRadius = nativeChainCollisionRadius(
-                    link,
-                    first.record.bone,
-                    second.record.bone,
-                    collider.record.bone,
-                    this.scale,
-                    this.table,
-                );
+            for (const { order, chainRadius } of this.#chainContactPlan(link, worldColliders)) {
+                const collider = worldColliders[order];
                 const result = resolveCapsuleSegmentCollision(
                     positionA,
                     positionB,

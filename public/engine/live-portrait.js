@@ -45,8 +45,8 @@ import { SceneDirector } from './scene-director.js?v=20270101-fast-gaze';
 import { portraitCrowdBudget } from './portrait-crowd-budget.js?v=20261024-crowd-budget-v1';
 import { configureGlbAnimationTarget, detectLivePortraitFormat } from './live-portrait-model.js';
 import { bindGlbMorphTracks } from './glb-morph-tracks.js?v=20260929-face-primitives-v1';
-import { SecondaryMotion, applyHairRestRotationRebase, rebaseHairAnimationTracks, refreshRestInverseBinds } from './gakumas-secondary-motion.js?v=20261212-hair-sheet-v1';
-import { SecondaryMotionProxy, physicsLead, physicsWorkerSupported } from './secondary-motion-proxy.js?v=20261106-physics-worker-v1';
+import { SecondaryMotion, applyHairRestRotationRebase, rebaseHairAnimationTracks, refreshRestInverseBinds } from './gakumas-secondary-motion.js?v=20270102-physics-continuity';
+import { SecondaryMotionProxy, physicsLead, physicsWorkerSupported } from './secondary-motion-proxy.js?v=20270102-physics-continuity';
 import { FacialEffectsStage } from './facial-effects-stage.js?v=20261017-browser-cache-v1';
 import { loadResourceLibrary } from './asset-runtime.js?v=20261202-profile-bytes';
 import { hashModelBytes, readSecondaryMotionProfile, secondaryMotionProfileForModel, verifiedModelHash } from './secondary-motion-profile.js?v=20261119-agitato';
@@ -104,13 +104,17 @@ const STAGE_ASSET_ROOT = new URL('./', import.meta.url);
 const SECONDARY_MOTION_JSON = new URL('gakumas-secondary-motion.json?v=20261002-secondary-motion-v25-kcna-native-skirt', STAGE_ASSET_ROOT).href;
 const SECONDARY_MOTION_MANIFEST = new URL('secondary-motion-manifest.json?v=20261119-agitato', STAGE_ASSET_ROOT).href;
 const SECONDARY_PROFILE_VERSION = '20261212-hair-sheet-v1';
+// Off-focus actors may skip frames, so cap their catch-up work. Three ticks
+// cover the 0.05 s step that runFrame() and the stage bridge clamp to; fewer
+// would run their hair and cloth in slow motion below 60 fps.
+const BACKGROUND_PHYSICS = Object.freeze({ maxFixedSteps: 3, dropRemainder: true });
 const secondaryMotionTables = new Map();
 
 // One worker per actor. Module workers must be same-origin, so when the stage
 // is served from another origin (HATSU_ASSET_BASE) a tiny blob module imports
 // the real worker script instead.
 function createPhysicsWorker() {
-    const url = new URL('./secondary-motion-worker.js?v=20261212-hair-sheet-v1', import.meta.url);
+    const url = new URL('./secondary-motion-worker.js?v=20270102-physics-continuity', import.meta.url);
     const options = { type: 'module', name: 'secondary-motion' };
     if (url.origin === globalThis.location?.origin) return new Worker(url, options);
     const wrapper = URL.createObjectURL(new Blob([`import ${JSON.stringify(url.href)};`], { type: 'text/javascript' }));
@@ -419,6 +423,9 @@ export class LivePortraitRuntime {
         // Set only while a worker holds an identical binding; otherwise the
         // in-thread solver above runs exactly as before.
         this.physicsProxy = null;
+        // Which solver advanced last: 'worker', 'thread', or null right after
+        // a reset, when both hold the same state.
+        this.physicsLeader = null;
         this.hairRestRebase = [];
         this.modelKey = '';
         this.actions = new Map();
@@ -1847,6 +1854,7 @@ export class LivePortraitRuntime {
             this.secondaryMotion.reset();
             this.model?.updateMatrixWorld(true);
             this.physicsProxy?.reset();
+            this.physicsLeader = null;
         }
         if (render) {
             this.resize();
@@ -2477,14 +2485,37 @@ export class LivePortraitRuntime {
         this.recordPerformanceFrame({ now, totalMs: monitor ? now - frameStarted : 0, updateMs, renderMs: monitor ? now - renderStarted : 0, phases });
     }
 
+    /** Put the bones physics writes back to their animated pose, before the mixer runs. */
+    restorePhysicsPose() {
+        if (this.physicsLeader !== 'thread' && this.physicsProxy?.ready) this.physicsProxy.restoreBeforeAnimation();
+        else this.secondaryMotion?.restoreBeforeAnimation?.();
+    }
+
+    /**
+     * Bring hair and cloth to rest in the current pose. Call it after a cut or
+     * a seek, once the mixer has been sampled: that pose has no history for
+     * the simulation to continue from.
+     */
+    settlePhysics(maxSteps = 60) {
+        if (!this.secondaryMotionBound || !this.model) return false;
+        this.model.updateWorldMatrix?.(true, false);
+        const solve = () => this.secondaryMotion.settle(maxSteps);
+        if (!this.physicsProxy?.reset({ settleSteps: maxSteps, solve })) solve();
+        this.physicsLeader = null;
+        return true;
+    }
+
     // Advance animation, secondary motion and facial state by `step` seconds.
     // Drawing is separate so a shared stage can update every actor first and
     // then compose the visible ones into one frame.
-    updateFrame(step, { background = false, monitor = false, phases = {} } = {}) {
+    //
+    // `syncPhysics` solves on this thread, so the frame holds the physics of
+    // exactly this moment. Export needs that: a worker answers in wall-clock
+    // time, so the recorded hair would depend on how fast the machine encodes.
+    updateFrame(step, { background = false, monitor = false, phases = {}, syncPhysics = false } = {}) {
         if (!this.model) return;
         const animationStarted = monitor ? globalThis.performance.now() : 0;
-        if (this.physicsProxy?.ready) this.physicsProxy.restoreBeforeAnimation();
-        else this.secondaryMotion?.restoreBeforeAnimation?.();
+        this.restorePhysicsPose();
         if (this.talkTakeoverActive) {
             this.restoreTalkBaseMouth();
             this.talkBasePreparedForFrame = true;
@@ -2499,15 +2530,19 @@ export class LivePortraitRuntime {
         if (monitor) phases.animationMs = globalThis.performance.now() - animationStarted;
         const secondaryStarted = monitor ? globalThis.performance.now() : 0;
         if (this.secondaryMotionBound) {
-            const backgroundPhysics = background;
-            const physicsOptions = backgroundPhysics
-                ? { maxFixedSteps: 1, dropRemainder: true }
-                : undefined;
-            // With a worker the solve happens off-thread; this only
-            // posts the pose and applies the newest finished result.
-            if (!this.physicsProxy?.update(step, physicsOptions)) {
+            const physicsOptions = background ? BACKGROUND_PHYSICS : undefined;
+            const leader = !syncPhysics && this.physicsProxy?.ready ? 'worker' : 'thread';
+            if (this.physicsLeader && this.physicsLeader !== leader) {
+                // The other solver has been idle and still holds an old pose.
+                this.settlePhysics();
+            } else if (leader === 'worker') {
+                // The solve happens off-thread; this only posts the pose
+                // and applies the newest finished result.
+                this.physicsProxy.update(step, physicsOptions);
+            } else {
                 this.secondaryMotion.update(step, physicsOptions);
             }
+            this.physicsLeader = leader;
         }
         if (monitor) phases.secondaryMotionMs = globalThis.performance.now() - secondaryStarted;
         const facialStarted = monitor ? globalThis.performance.now() : 0;

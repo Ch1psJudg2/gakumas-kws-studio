@@ -3,7 +3,7 @@
 // + serialized 1-at-a-time incremental LRU actor/scene pool (max 6 actors, max 2 scenes).
 
 import * as THREE from 'three';
-import { createSceneDirector, setLivePictureOptions } from './live-portrait.js?v=20270101-fast-gaze';
+import { createSceneDirector, setLivePictureOptions } from './live-portrait.js?v=20270102-physics-continuity';
 import { BeatScenePool } from './beat-scene-pool.js?v=20270101-fast-gaze';
 import { loadResourceLibrary, canonicalResourceKey } from './asset-runtime.js';
 import { resourceCatalog } from './dialogue-asset-plan.js';
@@ -94,6 +94,13 @@ class DirectLocalResources {
 
   report() {}
 }
+
+// Fixed 1/60 s steps hair and cloth may take to come to rest after a jump in
+// time. They run on the main thread at about 2 ms each per actor, so the
+// budget follows how long the frame is looked at: six get most of the way
+// without stalling playback or a drag, while a paused or exported frame is the
+// final picture. settle() stops early once nothing moves.
+const SETTLE_STEPS = Object.freeze({ still: 60, moving: 6 });
 
 class KwsStageBridge {
   constructor() {
@@ -881,6 +888,7 @@ class KwsStageBridge {
         deterministic,
         deltaSec,
         fps,
+        scrubbing,
         isBackground: count >= 2 && talkLevel <= 0.015,
       });
 
@@ -1291,6 +1299,7 @@ class KwsStageBridge {
         deterministic,
         deltaSec,
         fps,
+        scrubbing,
         isBackground: talkLevel <= 0.015,
       });
 
@@ -1368,8 +1377,9 @@ class KwsStageBridge {
     return stage.canvas;
   }
 
-  async applyActorMotion(actor, entry, { seek = false, pausedPreview = false, playing = false, deterministic = false, deltaSec = 0, fps = 60, isBackground = false } = {}) {
+  async applyActorMotion(actor, entry, { seek = false, pausedPreview = false, playing = false, deterministic = false, deltaSec = 0, fps = 60, scrubbing = false, isBackground = false } = {}) {
     const player = entry.player;
+    const settleSteps = scrubbing || playing ? SETTLE_STEPS.moving : SETTLE_STEPS.still;
     const key = costumeEntryKey(actor.idolId, actor.costume || 'Default');
     const cueName = actor.cue || 'idle';
     const faceName = actor.face || 'neutral';
@@ -1378,12 +1388,13 @@ class KwsStageBridge {
 
     let state = this.motionState.get(key);
     if (!state) {
-      state = { clipSig: '', token: 0, lastLocalTime: null, wasPausedPreview: false };
+      state = { clipSig: '', token: 0, lastLocalTime: null, wasPausedPreview: false, settled: null };
       this.motionState.set(key, state);
     }
 
     if (state.clipSig !== clipSig) {
       state.clipSig = clipSig;
+      state.settled = null;
       const token = ++state.token;
       const speakerName = BEAT_SPEAKER_NAMES[actor.idolId] || NAME_BY_ID[actor.idolId] || actor.idolId;
       const resolvedCue = resolveBeatCue(cueName, faceName);
@@ -1395,14 +1406,14 @@ class KwsStageBridge {
         });
         if (token !== state.token) return;
         if (played) {
-          this.seekPlayerMotion(player, localTime, { pausedPreview });
+          this.seekPlayerMotion(player, localTime, { pausedPreview, settleSteps, state });
           state.wasPausedPreview = Boolean(pausedPreview && localTime < 0.08);
         } else if (isBeatMotionFile(cueName)) {
           await player.playSpeakerCue(`${speakerName}(${resolveBeatCue('idle', 'neutral')})`, {
             firstFrame: true,
             isCurrent: () => token === state.token,
           });
-          this.seekPlayerMotion(player, localTime, { pausedPreview });
+          this.seekPlayerMotion(player, localTime, { pausedPreview, settleSteps, state });
           state.wasPausedPreview = Boolean(pausedPreview && localTime < 0.08);
         }
         state.lastLocalTime = localTime;
@@ -1415,11 +1426,12 @@ class KwsStageBridge {
     if (playing && !seek && !deterministic) {
       if (state.wasPausedPreview) {
         state.wasPausedPreview = false;
-        this.seekPlayerMotion(player, localTime, { pausedPreview: false });
+        this.seekPlayerMotion(player, localTime, { pausedPreview: false, settleSteps, state });
       }
       const dt = Math.min(0.05, Math.max(0.001, deltaSec || (1 / 60)));
       const mixer = player.animationMixer;
       if (mixer) mixer.timeScale = 1;
+      state.settled = null;
       player.updateFrame?.(dt, { background: Boolean(isBackground) });
       state.lastLocalTime = localTime;
       return;
@@ -1431,9 +1443,10 @@ class KwsStageBridge {
         const dt = localTime - state.lastLocalTime;
         const mixer = player.animationMixer;
         if (mixer) mixer.timeScale = 1;
-        player.updateFrame?.(dt);
+        state.settled = null;
+        player.updateFrame?.(dt, { syncPhysics: true });
       } else {
-        this.seekPlayerMotion(player, localTime, { pausedPreview: false });
+        this.seekPlayerMotion(player, localTime, { pausedPreview: false, settleSteps, state });
         player.updateTalkingMorph?.(1 / (fps || 60));
         player.facialEffects?.update?.();
       }
@@ -1442,7 +1455,7 @@ class KwsStageBridge {
     }
 
     if (seek) {
-      this.seekPlayerMotion(player, localTime, { pausedPreview });
+      this.seekPlayerMotion(player, localTime, { pausedPreview, settleSteps, state });
       state.wasPausedPreview = Boolean(pausedPreview && localTime < 0.08);
       player.updateTalkingMorph?.(1 / 60);
       player.facialEffects?.update?.();
@@ -1450,9 +1463,16 @@ class KwsStageBridge {
     }
   }
 
-  seekPlayerMotion(player, localTime, { pausedPreview = false } = {}) {
+  seekPlayerMotion(player, localTime, { pausedPreview = false, settleSteps = SETTLE_STEPS.still, state = null } = {}) {
     const mixer = player.animationMixer;
     if (!mixer) return;
+    // While paused every inspector edit asks for the same frame again. Hair
+    // that already came to rest in this pose does not have to fall twice.
+    const poseKey = `${localTime.toFixed(4)}|${pausedPreview}`;
+    const settled = state?.settled;
+    const alreadySettled = Boolean(settled && settled.player === player && settled.poseKey === poseKey
+      && settled.steps >= settleSteps && !player.fadingActions?.length);
+    if (!alreadySettled) player.restorePhysicsPose?.();
     for (const action of player.liveActions || []) {
       const clip = action.getClip();
       const length = clip?.duration || 0;
@@ -1472,8 +1492,9 @@ class KwsStageBridge {
     mixer.timeScale = 1;
     mixer.update(0);
     mixer.timeScale = prevScale;
-    player.secondaryMotion?.reset?.();
-    player.physicsProxy?.reset?.();
+    if (alreadySettled) return;
+    player.settlePhysics?.(settleSteps);
+    if (state) state.settled = { player, poseKey, steps: settleSteps };
   }
 
   getCurrentCameraPose() {
