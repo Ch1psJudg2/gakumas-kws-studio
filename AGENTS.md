@@ -31,6 +31,7 @@
 ## 5. GitHub 纯代码仓库协作边界（远端 Agent 必读）
 - **仓内刻意排除的本地内容**（见 `.gitignore`）：全部美术/媒体/字体/3D 二进制资产（`*.png`/`*.webp`/`*.gif`/`*.glb`/`*.obj`/`*.otf`/`*.ttf`/`*.wav`/`*.mp4` 等）、编译后的启动器 `*.exe`、`cache/`、`node_modules/`、`dist/`、`exports/` 以及本地工具链（`tools/unity/`、`tools/unity-hub/`、`tools/python-venv/`、`tools/ffmpeg/`）。
 - **仓内完整保留的内容**：全部前后端 / CLI / MCP / Electron / Unity C# / Shader / Python 源码、`tools/*.py`、JSON 资源清单、`public/engine/secondary-motion-profiles/` 二次运动物理数据、`config/`、`skills/`、`tests/` 及 `projects/demo-christmas/project.kws.json`。
+- **本地美术资产目录清单**：用户本机完整美术/媒体/二进制资源目录、当前缓存覆盖状态（如 16/16 默认服装 vs 非默认服装 R2 缓存现状）及排查说明见 [LOCAL_ASSETS.md](LOCAL_ASSETS.md)。
 - **严禁误删缺失资产引用**：在干净克隆环境中看不到 `/presets/producer/p.png`、`/engine/assets/*`、`DialogueFonts/` 字体本体或 `projects/*/audio/*.wav` 属于**预期现象**；这些文件存在于用户本机，**不要**删除代码中的引用路径或 Unity 的 `.meta` 文件。
 - **忽略本机绝对路径**：上文及 `config/tts.default.json`、`README.md`、`SKILL.md` 中出现的 `d:\怪文书项目`、`D:\Kotone3D-YMM4-V1.0-正式版`、`D:\idol\gakumas` 均为用户本机 Windows 路径，不要尝试在远端环境中访问或无故批量改写（除非任务明确要求）。
 - **远端校验标准**：在干净克隆仓库中以 `pnpm typecheck && pnpm test && pnpm build` 作为代码自检标准（均不依赖美术资产或本地缓存）。带贴图/音频的 3D 实时画面、Irodori-TTS 合成与 FFmpeg MP4 导出统一由用户拉回本机验证。
