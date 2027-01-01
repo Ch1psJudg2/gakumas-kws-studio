@@ -3,7 +3,7 @@
 // + serialized 1-at-a-time incremental LRU actor/scene pool (max 6 actors, max 2 scenes).
 
 import * as THREE from 'three';
-import { createSceneDirector, setLivePictureOptions } from './live-portrait.js?v=20270102-physics-continuity';
+import { createSceneDirector, setLivePictureOptions } from './live-portrait.js?v=20270102-faces-outfits-shading';
 import { BeatScenePool } from './beat-scene-pool.js?v=20270101-fast-gaze';
 import { loadResourceLibrary, canonicalResourceKey } from './asset-runtime.js';
 import { resourceCatalog } from './dialogue-asset-plan.js';
@@ -102,6 +102,9 @@ class DirectLocalResources {
 // final picture. settle() stops early once nothing moves.
 const SETTLE_STEPS = Object.freeze({ still: 60, moving: 6 });
 
+// How long a costume that failed to load waits before it is tried again.
+const LOAD_RETRY_MS = Object.freeze([5000, 15000, 30000, 60000]);
+
 class KwsStageBridge {
   constructor() {
     this.library = null;
@@ -118,6 +121,8 @@ class KwsStageBridge {
     this.sceneLru = new Map();
     this.pendingCastSet = new Set();
     this.pendingSceneSet = new Set();
+    this.requestedCast = new Set();
+    this.castFailures = new Map();
     this.motionState = new Map();
     this.sceneKey = '';
     this.host = null;
@@ -433,6 +438,8 @@ class KwsStageBridge {
       resources: this.resources,
     });
     const entry = this.director.costumeEntries.get(ekey);
+    if (entry?.player?.ready) this.castFailures.delete(ekey);
+    else await this.handleCastFailure(idolId, resolved, ekey, keepSet);
     if (entry?.player) {
       entry.player.autoIdleAdditiveOnHold = true;
       entry.player.shadowMapSize = 1024;
@@ -442,6 +449,43 @@ class KwsStageBridge {
     }
     this.suppressAutoCompose();
     return Boolean(entry?.player?.ready);
+  }
+
+  async handleCastFailure(idolId, costume, ekey, keepSet) {
+    const previous = this.castFailures.get(ekey);
+    // A manual attempt (export, project load) between two retries must not push
+    // the next one back.
+    if (!previous || previous.retryAt <= Date.now()) {
+      const count = (previous?.count || 0) + 1;
+      const delay = LOAD_RETRY_MS[Math.min(count, LOAD_RETRY_MS.length) - 1];
+      const failure = { count, retryAt: Date.now() + delay };
+      this.castFailures.set(ekey, failure);
+      // A paused preview draws no frames by itself, so ask for the one that retries.
+      setTimeout(() => {
+        if (this.castFailures.get(ekey) !== failure || !this.requestedCast.has(ekey)) return;
+        this.emitStatus({
+          phase: 'loading',
+          message: `正在重新下载 ${this.castLabel(idolId, costume)}...`,
+          readyTick: Date.now(),
+        });
+      }, delay + 50);
+    }
+    // Nobody of this idol is on stage yet: the default outfit beats an empty spot.
+    if (costume !== 'Default' && !this.standInFor(idolId)) {
+      await this.ensureActorSingle(idolId, 'Default', keepSet);
+    }
+  }
+
+  castLabel(idolId, costume = 'Default') {
+    const name = NAME_BY_ID[idolId] || idolId;
+    if (costume === 'Default') return name;
+    const label = this.catalog?.idols.find(idol => idol.id === idolId)?.costumes.find(item => item.id === costume)?.name;
+    return `${name}「${label || costume}」`;
+  }
+
+  castFailureMessage(items) {
+    const names = items.map(item => this.castLabel(item.idolId, item.costume)).join('、');
+    return `${names} 下载失败，稍后自动重试（暂时显示已加载的服装），请检查网络`;
   }
 
   async ensureSceneSingle(sceneName, protectedScenes = new Set()) {
@@ -517,6 +561,7 @@ class KwsStageBridge {
     this.loadChain = this.loadChain.catch(() => {}).then(async () => {
       let step = 0;
       let ok = true;
+      const failedCast = [];
 
       try {
         for (const sName of sceneList) {
@@ -547,7 +592,7 @@ class KwsStageBridge {
           if (token !== this.preloadToken) return false;
           step += 1;
           if (!this.director?.costumeEntries.get(item.ekey)?.player?.ready) {
-            const name = NAME_BY_ID[item.idolId] || item.idolId;
+            const name = this.castLabel(item.idolId, item.costume);
             this.emitStatus({
               phase: 'loading',
               message: `正在加载角色 (${step}/${total}): ${name}...`,
@@ -555,6 +600,7 @@ class KwsStageBridge {
             });
             const aOk = await this.ensureActorSingle(item.idolId, item.costume, castKeySet);
             ok &&= aOk;
+            if (!aOk) failedCast.push(item);
             if (aOk) {
               this.emitStatus({
                 phase: 'loading',
@@ -571,8 +617,11 @@ class KwsStageBridge {
         if (token !== this.preloadToken) return false;
         this.emitStatus({
           phase: ok ? 'ready' : 'error',
-          message: ok ? '3D 模型与动作资源已就绪' : '部分 3D 资源加载失败，请检查网络或本地资源包',
+          message: ok ? '3D 模型与动作资源已就绪'
+            : failedCast.length ? this.castFailureMessage(failedCast)
+              : '部分 3D 资源加载失败，请检查网络或本地资源包',
           percent: ok ? 100 : 0,
+          ...(ok ? {} : { readyTick: Date.now() }),
         });
         return ok;
       } finally {
@@ -595,6 +644,7 @@ class KwsStageBridge {
       const resolved = resolveBeatCostume(member.costume || 'Default', member.idolId) || 'Default';
       const ekey = costumeEntryKey(member.idolId, resolved);
       if (this.pendingCastSet.has(ekey) || this.director?.costumeEntries.get(ekey)?.player?.ready) continue;
+      if ((this.castFailures.get(ekey)?.retryAt || 0) > Date.now()) continue;
       this.pendingCastSet.add(ekey);
       castKeys.add(ekey);
       castQueue.push({ idolId: member.idolId, costume: resolved, ekey });
@@ -613,6 +663,7 @@ class KwsStageBridge {
     if (!castQueue.length && !sceneQueue.length) return;
 
     this.loadChain = this.loadChain.catch(() => {}).then(async () => {
+      const failedCast = [];
       try {
         for (const sName of sceneQueue) {
           if (!this.scenePool?.entries.get(sName)?.loaded) {
@@ -620,16 +671,21 @@ class KwsStageBridge {
           }
         }
         for (const item of castQueue) {
-          if (!this.director?.costumeEntries.get(item.ekey)?.player?.ready) {
-            await this.ensureActorSingle(item.idolId, item.costume, castKeys);
+          if (this.director?.costumeEntries.get(item.ekey)?.player?.ready) continue;
+          // Someone flicking through costumes only wants the last one.
+          if (!this.requestedCast.has(item.ekey)) continue;
+          // prepare() may have tried and failed while this waited its turn.
+          if ((this.castFailures.get(item.ekey)?.retryAt || 0) > Date.now()) {
+            failedCast.push(item);
+            continue;
           }
+          this.emitStatus({ phase: 'loading', message: `正在加载 ${this.castLabel(item.idolId, item.costume)}...` });
+          if (!await this.ensureActorSingle(item.idolId, item.costume, castKeys)) failedCast.push(item);
         }
-        this.emitStatus({
-          phase: 'ready',
-          message: '3D 模型与动作资源已就绪',
-          percent: 100,
-          readyTick: Date.now(),
-        });
+        const wanted = failedCast.filter(item => this.requestedCast.has(item.ekey));
+        this.emitStatus(wanted.length
+          ? { phase: 'error', message: this.castFailureMessage(wanted), percent: 0, readyTick: Date.now() }
+          : { phase: 'ready', message: '3D 模型与动作资源已就绪', percent: 100, readyTick: Date.now() });
       } finally {
         for (const k of castKeys) this.pendingCastSet.delete(k);
         for (const s of sceneKeys) this.pendingSceneSet.delete(s);
@@ -653,12 +709,46 @@ class KwsStageBridge {
     const director = this.director;
     if (!director) return null;
     const ekey = costumeEntryKey(idolId, costume || 'Default');
-    const exact = director.costumeEntries.get(ekey);
-    if (exact) return exact;
-    if (!costume || costume === 'Default') {
-      return director.entries.get(idolId) || null;
+    return director.costumeEntries.get(ekey) || null;
+  }
+
+  // Someone already loaded to show in place of a costume that is not: whoever
+  // is on stage now, so a costume change never empties the frame.
+  standInFor(idolId, used = new Set()) {
+    const ready = (this.director?.allEntries() || [])
+      .filter(entry => entry.view?.idolId === idolId && entry.player?.ready && !used.has(entry));
+    return ready.find(entry => entry.present || entry.view.visible)
+      || ready.find(entry => entry.view.costume === 'Default')
+      || ready[0]
+      || null;
+  }
+
+  // The loaded entry that plays each actor of this frame.
+  castFrame(actors, deterministic) {
+    this.requestedCast = new Set(actors.map(actor => costumeEntryKey(actor.idolId, actor.costume || 'Default')));
+    const cast = new Map();
+    const used = new Set();
+    const waiting = [];
+    for (const actor of actors) {
+      const entry = this.entryFor(actor.idolId, actor.costume || 'Default');
+      if (entry?.player?.ready) {
+        cast.set(actor, entry);
+        used.add(entry);
+      } else {
+        waiting.push(actor);
+      }
     }
-    return null;
+    if (deterministic && waiting.length) {
+      const names = waiting.map(actor => this.castLabel(actor.idolId, resolveBeatCostume(actor.costume || 'Default', actor.idolId) || 'Default'));
+      throw new Error(`${names.join('、')} 没有加载成功，已停止导出以免视频里缺人或穿错衣服，请检查网络后重试`);
+    }
+    for (const actor of waiting) {
+      const entry = this.standInFor(actor.idolId, used);
+      if (!entry) continue;
+      cast.set(actor, entry);
+      used.add(entry);
+    }
+    return cast;
   }
 
   resolveScene(bgId) {
@@ -801,14 +891,10 @@ class KwsStageBridge {
       else this.triggerBackgroundPrepare(missingCast, missingScene);
     }
 
-    const activeEntries = new Map();
+    const activeEntries = this.castFrame(actors, deterministic);
     const now = Date.now();
-    for (const actor of actors) {
-      const entry = this.entryFor(actor.idolId, actor.costume || 'Default');
-      if (entry?.player?.ready) {
-        activeEntries.set(actor, entry);
-        this.actorLru.set(costumeEntryKey(actor.idolId, actor.costume || 'Default'), now);
-      }
+    for (const entry of activeEntries.values()) {
+      this.actorLru.set(costumeEntryKey(entry.view.idolId, entry.view.costume), now);
     }
 
     const activeSet = new Set(activeEntries.values());
@@ -1067,6 +1153,7 @@ class KwsStageBridge {
     }
 
     const prevAspect = camera.aspect;
+    const restoreFaces = [hostEntry, ...guestEntries].map(entry => entry?.player?.facialEffects?.applyDrawMorphs?.());
     try {
       if (roomView) {
         camera.position.fromArray(roomView.position);
@@ -1180,6 +1267,7 @@ class KwsStageBridge {
         }
       }
     } finally {
+      for (const restore of restoreFaces) restore?.();
       camera.aspect = prevAspect;
       camera.updateProjectionMatrix();
       renderer.shadowMap.enabled = prevShadowEnabled;
@@ -1226,16 +1314,15 @@ class KwsStageBridge {
     const halfEntries = [null, null];
     const activeSet = new Set();
     const now = Date.now();
+    const cast = this.castFrame(halvesSpec.filter(actor => actor && NAME_BY_ID[actor.idolId]), deterministic);
 
     for (let i = 0; i < 2; i++) {
       const actor = halvesSpec[i];
-      if (!actor || !NAME_BY_ID[actor.idolId]) continue;
-      const entry = this.entryFor(actor.idolId, actor.costume || 'Default');
-      if (entry?.player?.ready) {
-        halfEntries[i] = { actor, entry };
-        activeSet.add(entry);
-        this.actorLru.set(costumeEntryKey(actor.idolId, actor.costume || 'Default'), now);
-      }
+      const entry = cast.get(actor);
+      if (!entry) continue;
+      halfEntries[i] = { actor, entry };
+      activeSet.add(entry);
+      this.actorLru.set(costumeEntryKey(entry.view.idolId, entry.view.costume), now);
     }
 
     for (const entry of director.allEntries()) {
@@ -1380,7 +1467,8 @@ class KwsStageBridge {
   async applyActorMotion(actor, entry, { seek = false, pausedPreview = false, playing = false, deterministic = false, deltaSec = 0, fps = 60, scrubbing = false, isBackground = false } = {}) {
     const player = entry.player;
     const settleSteps = scrubbing || playing ? SETTLE_STEPS.moving : SETTLE_STEPS.still;
-    const key = costumeEntryKey(actor.idolId, actor.costume || 'Default');
+    // Keyed by who actually plays it, which may be a stand-in costume.
+    const key = costumeEntryKey(entry.view.idolId, entry.view.costume);
     const cueName = actor.cue || 'idle';
     const faceName = actor.face || 'neutral';
     const clipSig = `${actor.beatId || ''}|${cueName}|${faceName}`;
@@ -1400,21 +1488,22 @@ class KwsStageBridge {
       const resolvedCue = resolveBeatCue(cueName, faceName);
       const cueSpec = `${speakerName}(${resolvedCue})`;
       try {
-        const played = await player.playSpeakerCue(cueSpec, {
-          firstFrame: true,
-          isCurrent: () => token === state.token,
-        });
-        if (token !== state.token) return;
-        if (played) {
-          this.seekPlayerMotion(player, localTime, { pausedPreview, settleSteps, state });
-          state.wasPausedPreview = Boolean(pausedPreview && localTime < 0.08);
-        } else if (isBeatMotionFile(cueName)) {
-          await player.playSpeakerCue(`${speakerName}(${resolveBeatCue('idle', 'neutral')})`, {
+        // An exported clip this actor cannot play falls back to idle. krnh and
+        // nasr have no idle of their own: as in dialogue-asset-plan.js, they hold
+        // the neutral talking pose rather than the bind pose.
+        const cues = [resolvedCue];
+        if (isBeatMotionFile(cueName)) cues.push(resolveBeatCue('idle', 'neutral'));
+        cues.push(resolveBeatCue('talk', 'neutral'));
+        for (const cue of cues) {
+          const played = await player.playSpeakerCue(`${speakerName}(${cue})`, {
             firstFrame: true,
             isCurrent: () => token === state.token,
           });
+          if (token !== state.token) return;
+          if (!played) continue;
           this.seekPlayerMotion(player, localTime, { pausedPreview, settleSteps, state });
           state.wasPausedPreview = Boolean(pausedPreview && localTime < 0.08);
+          break;
         }
         state.lastLocalTime = localTime;
       } catch (error) {

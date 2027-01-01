@@ -1,4 +1,5 @@
 import * as THREE from './vendor/three/build/three.module.js';
+import { actorStencilState } from './gakumas-passes.js?v=20261212-eye-highlight-v1';
 import { STAR_EYE_IDOLS, STAR_EYE_RESOURCES } from './star-eye-resources.js?v=20261006-star-eyes-v1';
 
 export const STAR_EYE_TEXTURES = Object.freeze(Object.fromEntries(
@@ -23,6 +24,21 @@ export const FACIAL_EFFECT_DEFINITIONS = Object.freeze({
     blackLines: { label: '黑线脸', mount: 'head', kind: 'overlay' },
     futougou: { label: '不等号眼', kind: 'eye-mode' },
 });
+
+// Metres between the skin and what lies on it: clear of the cheek when a smile lifts it.
+const TEAR_LIFT = 0.0012;
+const QUAD_LIFT = 0.0015;
+const TEAR_BRIGHTNESS = 4.6;
+
+// The flat quads (>< and the black lines) are cut into a grid fine enough to
+// follow a cheek.
+const DRAPE_SEGMENTS = 12;
+
+// The >< quads replace the eyes. The game's own expression for them
+// (facial-all-unique-futougou1) holds this morph at 1 and every other eye and
+// iris morph at 0, which leaves bare skin for the quads to sit on.
+const HIDE_EYES_MORPH = 'b_eye.eye_014';
+const EYE_MORPH = /^b_(?:eye|iris)\./;
 
 const DEFAULT_STATE = Object.freeze({
     starEyes: false,
@@ -75,7 +91,10 @@ function loadTexture(loader, url, colorSpace = THREE.SRGBColorSpace) {
     });
 }
 
-function parseObj(text) {
+// The OBJ files keep Unity's left-handed coordinates while the GLB actors are
+// right-handed, so X is mirrored here, as it is for every transform taken from
+// a prefab (see unityTransform).
+export function parseObj(text) {
     const vertices = [];
     const uvs = [];
     const normals = [];
@@ -90,13 +109,13 @@ function parseObj(text) {
         const line = rawLine.trim();
         if (!line || line.startsWith('#')) continue;
         const parts = line.split(/\s+/);
-        if (parts[0] === 'v' && parts.length >= 4) vertices.push(parts.slice(1, 4).map(Number));
+        if (parts[0] === 'v' && parts.length >= 4) vertices.push(mirrorX(parts.slice(1, 4).map(Number)));
         else if (parts[0] === 'vt' && parts.length >= 3) uvs.push(parts.slice(1, 3).map(Number));
-        else if (parts[0] === 'vn' && parts.length >= 4) normals.push(parts.slice(1, 4).map(Number));
+        else if (parts[0] === 'vn' && parts.length >= 4) normals.push(mirrorX(parts.slice(1, 4).map(Number)));
         else if (parts[0] === 'f' && parts.length >= 4) {
             const face = parts.slice(1).map(token => token.split('/'));
             for (let index = 1; index < face.length - 1; index += 1) {
-                for (const entry of [face[0], face[index], face[index + 1]]) {
+                for (const entry of [face[0], face[index + 1], face[index]]) {
                     const position = vertices[readIndex(entry[0], vertices.length)] || [0, 0, 0];
                     positions.push(...position);
                     const uv = entry[1] ? uvs[readIndex(entry[1], uvs.length)] : null;
@@ -114,6 +133,125 @@ function parseObj(text) {
     if (!normalValues.length) geometry.computeVertexNormals();
     geometry.computeBoundingSphere();
     return geometry;
+}
+
+function mirrorX([x, y, z]) {
+    return [-x, y, z];
+}
+
+export function unityTransform({ position = [0, 0, 0], quaternion = [0, 0, 0, 1] } = {}) {
+    const [x, y, z, w] = quaternion;
+    return { position: mirrorX(position), quaternion: [x, -y, -z, w] };
+}
+
+function placementMatrix({ position = [0, 0, 0], quaternion = [0, 0, 0, 1], scale = 1 } = {}) {
+    const size = Array.isArray(scale) ? scale : [scale, scale, scale];
+    return new THREE.Matrix4().compose(new THREE.Vector3(...position), new THREE.Quaternion(...quaternion), new THREE.Vector3(...size));
+}
+
+/** A copy of `geometry` with every vertex moved to `lift` above the nearest triangle. */
+export function projectOntoTriangles(geometry, matrix, triangles, lift) {
+    const faces = triangles.map(triangle => {
+        const center = triangle.getMidpoint(new THREE.Vector3());
+        return {
+            triangle,
+            center,
+            radius: Math.max(...[triangle.a, triangle.b, triangle.c].map(point => point.distanceTo(center))),
+        };
+    });
+    const result = geometry.clone();
+    const position = result.getAttribute('position');
+    const placed = new Map();
+    const point = new THREE.Vector3();
+    const hit = new THREE.Vector3();
+    const normal = new THREE.Vector3();
+    for (let index = 0; index < position.count; index += 1) {
+        point.fromBufferAttribute(position, index);
+        const key = point.toArray().join();
+        if (!placed.has(key)) {
+            point.applyMatrix4(matrix);
+            let distance = Infinity;
+            const nearest = new THREE.Vector3();
+            const up = new THREE.Vector3();
+            for (const { triangle, center, radius } of faces) {
+                if (center.distanceTo(point) - radius >= distance) continue;
+                triangle.closestPointToPoint(point, hit);
+                const gap = hit.distanceTo(point);
+                if (gap >= distance) continue;
+                distance = gap;
+                nearest.copy(hit);
+                up.copy(triangle.getNormal(normal));
+            }
+            placed.set(key, Number.isFinite(distance) ? nearest.addScaledVector(up, lift) : point.clone());
+        }
+        position.setXYZ(index, ...placed.get(key).toArray());
+    }
+    position.needsUpdate = true;
+    result.computeBoundingSphere();
+    return result;
+}
+
+/**
+ * A flat quad as a grid that follows the surface: every vertex keeps its x and
+ * y and takes the front-most z of `triangles` there, plus `lift`. Characters
+ * differ by several millimetres, so a flat quad sinks into some faces.
+ */
+export function drapeQuad(geometry, matrix, triangles, lift, segments = DRAPE_SEGMENTS) {
+    const position = geometry.getAttribute('position');
+    const uv = geometry.getAttribute('uv');
+    const origin = new THREE.Vector3().fromBufferAttribute(position, 0);
+    const box = new THREE.Box3().setFromBufferAttribute(position);
+    const size = box.getSize(new THREE.Vector3());
+    // u and v run along the sides of the quad: read them from its corners.
+    const corner = (x, y) => {
+        for (let index = 0; index < position.count; index += 1) {
+            if (Math.abs(position.getX(index) - x) < 1e-5 && Math.abs(position.getY(index) - y) < 1e-5) {
+                return [uv.getX(index), uv.getY(index)];
+            }
+        }
+        return [0, 0];
+    };
+    const [start, right, up] = [corner(box.min.x, box.min.y), corner(box.max.x, box.min.y), corner(box.min.x, box.max.y)];
+    const points = [];
+    const texcoords = [];
+    const indices = [];
+    const point = new THREE.Vector3();
+    for (let row = 0; row <= segments; row += 1) {
+        for (let column = 0; column <= segments; column += 1) {
+            const s = column / segments;
+            const t = row / segments;
+            point.set(box.min.x + size.x * s, box.min.y + size.y * t, origin.z).applyMatrix4(matrix);
+            const front = frontDepth(triangles, point.x, point.y);
+            if (Number.isFinite(front)) point.z = front + lift;
+            points.push(point.x, point.y, point.z);
+            texcoords.push(...start.map((value, axis) => value + (right[axis] - value) * s + (up[axis] - value) * t));
+            if (row < segments && column < segments) {
+                const a = row * (segments + 1) + column;
+                const b = a + segments + 1;
+                indices.push(a, a + 1, b, a + 1, b + 1, b);
+            }
+        }
+    }
+    const result = new THREE.BufferGeometry();
+    result.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+    result.setAttribute('uv', new THREE.Float32BufferAttribute(texcoords, 2));
+    result.setIndex(indices);
+    result.computeVertexNormals();
+    result.computeBoundingSphere();
+    return result;
+}
+
+function frontDepth(triangles, x, y) {
+    let front = -Infinity;
+    for (const { a, b, c } of triangles) {
+        const area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        if (Math.abs(area) < 1e-12) continue;
+        const v = ((x - a.x) * (c.y - a.y) - (c.x - a.x) * (y - a.y)) / area;
+        const w = ((b.x - a.x) * (y - a.y) - (x - a.x) * (b.y - a.y)) / area;
+        if (v < 0 || w < 0 || v + w > 1) continue;
+        front = Math.max(front, a.z + (b.z - a.z) * v + (c.z - a.z) * w);
+    }
+    return front;
 }
 
 async function loadObj(url) {
@@ -142,6 +280,12 @@ function findBone(model, patterns) {
         if (exact) return exact;
     }
     return null;
+}
+
+// Mount points such as Loc_LeftEyeUnder_NoBind carry no skin weights, so the
+// loader leaves them as plain nodes rather than bones.
+function findNode(model, name) {
+    return model?.getObjectByName?.(name) || null;
 }
 
 function isEyeMaterial(material) {
@@ -195,6 +339,7 @@ export class FacialEffectsStage {
         this.model = null;
         this.format = 'glb';
         this.head = null;
+        this.faceRoot = null;
         this.eyeUnder = { left: null, right: null };
         this.effectGroups = new Map();
         this.materialEntries = [];
@@ -252,8 +397,9 @@ export class FacialEffectsStage {
         this.format = format;
         this.setIdolId(idolId);
         this.head = findBone(model, [/^Head$/i, /head/i, /头/]);
-        this.eyeUnder.left = findBone(model, [/LeftEyeUnder/i, /EyeUnder.*Left/i, /左眼/i]);
-        this.eyeUnder.right = findBone(model, [/RightEyeUnder/i, /EyeUnder.*Right/i, /右眼/i]);
+        this.faceRoot = findNode(model, 'Head_Face') || this.head;
+        this.eyeUnder.left = findNode(model, 'Loc_LeftEyeUnder_NoBind') || findBone(model, [/LeftEyeUnder/i, /EyeUnder.*Left/i, /左眼/i]);
+        this.eyeUnder.right = findNode(model, 'Loc_RightEyeUnder_NoBind') || findBone(model, [/RightEyeUnder/i, /EyeUnder.*Right/i, /右眼/i]);
         this.materialEntries = materialList(model);
         this.faceMeshes = [];
         model.traverse(child => {
@@ -498,15 +644,22 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, facialBlackWarmShadow, facialBlackMask 
     }
 
     makeOverlayMaterial(texture, { opacity = 1 } = {}) {
-        return new THREE.MeshBasicMaterial({
+        const material = new THREE.MeshBasicMaterial({
             map: texture,
             transparent: true,
             opacity,
-            depthTest: false,
+            // Part of the face: hair, hands and props in front must cover it.
+            // The offset keeps it clear of the skin it lies on.
+            depthTest: true,
             depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
             side: THREE.DoubleSide,
             toneMapped: false,
         });
+        material.userData.outlineParameters = { visible: false, keepAlive: true };
+        return material;
     }
 
     ensureStarUniforms(material) {
@@ -540,10 +693,40 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, facialBlackWarmShadow, facialBlackMask 
         mesh.renderOrder = 45;
         mesh.position.set(...position);
         if (quaternion) mesh.quaternion.set(...quaternion);
-        mesh.scale.setScalar(scale);
+        if (Array.isArray(scale)) mesh.scale.set(...scale);
+        else mesh.scale.setScalar(scale);
         (parent || this.head || this.model)?.add(mesh);
         const group = parent || this.head || this.model;
         return { mesh, material, group };
+    }
+
+    attachDraped(name, geometry, map, skin, placement) {
+        const draped = skin.length ? drapeQuad(geometry, placementMatrix(placement), skin, QUAD_LIFT) : null;
+        const item = this.attachMesh(name, draped || geometry, map, this.faceRoot || this.model,
+            draped ? {} : { ...placement, scale: this.format === 'glb' ? 1 : 12.5 });
+        item.ownGeometry = draped;
+        return item;
+    }
+
+    // Bangs fade where they cross an eye or eyebrow: those draw before the hair
+    // and mark the stencil, and HairCover lays the faded hair over the mark. The
+    // >< stand in for the eyes, so they do the same, with the mark of a face part:
+    // on the eyes' own mark the hidden irises would be painted over them.
+    showThroughHair({ mesh, material }) {
+        const mark = actorStencilState('fcp', 'faceDetail');
+        material.transparent = false;
+        material.alphaTest = 0.5;
+        material.alphaToCoverage = true;
+        material.depthWrite = true;
+        material.stencilWrite = mark.write;
+        material.stencilFunc = THREE[mark.func];
+        material.stencilRef = mark.ref;
+        material.stencilFuncMask = mark.readMask;
+        material.stencilWriteMask = mark.writeMask;
+        material.stencilFail = THREE[mark.fail];
+        material.stencilZFail = THREE[mark.zFail];
+        material.stencilZPass = THREE[mark.zPass];
+        mesh.renderOrder = -1;
     }
 
     clearGroup(key) {
@@ -551,29 +734,70 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, facialBlackWarmShadow, facialBlackMask 
         for (const item of items) {
             item.mesh?.parent?.remove(item.mesh);
             item.material?.dispose?.();
+            item.ownGeometry?.dispose();
         }
         this.effectGroups.delete(key);
+    }
+
+    // This actor's skin at rest, in face space. The effect meshes are modelled
+    // for a generic head and are shaped onto this, or they float off some faces
+    // and sink into others.
+    faceTriangles({ eyesHidden = false } = {}) {
+        if (this.format !== 'glb' || !this.faceRoot) return [];
+        this.faceRoot.updateWorldMatrix(true, true);
+        const toRoot = this.faceRoot.matrixWorld.clone().invert();
+        const triangles = [];
+        for (const mesh of this.faceMeshes) {
+            if (!mesh.getVertexPosition || !/m_fce/i.test([mesh.material].flat()[0]?.name || '')) continue;
+            const weights = mesh.morphTargetInfluences;
+            const expression = weights?.slice();
+            weights?.fill(0);
+            const hide = mesh.morphTargetDictionary?.[HIDE_EYES_MORPH];
+            if (eyesHidden && weights && Number.isInteger(hide)) weights[hide] = 1;
+            const { position } = mesh.geometry.attributes;
+            const toFace = toRoot.clone().multiply(mesh.matrixWorld);
+            const points = Array.from({ length: position.count }, (_, index) =>
+                mesh.getVertexPosition(index, new THREE.Vector3()).applyMatrix4(toFace));
+            expression?.forEach((value, index) => { weights[index] = value; });
+            const order = mesh.geometry.index;
+            const count = order ? order.count : position.count;
+            const corner = index => points[order ? order.getX(index) : index];
+            for (let index = 0; index < count; index += 3) {
+                triangles.push(new THREE.Triangle(corner(index), corner(index + 1), corner(index + 2)));
+            }
+        }
+        return triangles;
     }
 
     async applyTears() {
         this.clearGroup('tears');
         if (this.state.tears === 'off' || !this.model) return;
         const filled = this.state.tears === 'filled';
+        const unit = this.format === 'glb' ? 1 : 12.5;
+        const skin = filled ? [] : this.faceTriangles();
         const items = [];
         for (const hand of ['left', 'right']) {
-            const suffix = hand === 'left' ? 'l' : 'r';
             const base = filled ? `common-tears-filled-002-${hand}` : `common-tears-001-${hand}`;
             const obj = filled ? 'eff_ps_live_mdl_tears_01.obj' : 'eff_ps_live_mdl_tears_02.obj';
             const texture = filled ? 'eff_ps_adv_tex_tears_01.png' : 'eff_ps_adv_tex_tears_02.png';
+            // The drop is modelled around the mount point under the eye. The
+            // trail is modelled in face space along the left cheek, and
+            // mirrored for the right one.
+            const mount = filled && this.eyeUnder[hand];
+            const placement = {
+                ...unityTransform({ position: filled && !mount ? [hand === 'left' ? -0.0569 : 0.0569, 0.0383, 0.0691] : [0, 0, 0] }),
+                scale: !filled && hand === 'right' ? [-unit, unit, unit] : unit,
+            };
             try {
                 const [geometry, map] = await Promise.all([this.geometry(`${base}/meshes/${obj}`), this.texture(`${base}/textures/${texture}`)]);
-                const parent = this.eyeUnder[hand] || this.head || this.model;
-                const position = this.eyeUnder[hand] ? [0, 0, 0] : [hand === 'left' ? -0.0569 : 0.0569, 0.0383, 0.0691];
-                items.push(this.attachMesh(`tears-${filled ? 'filled-002' : '001'}-${suffix}`, geometry, map, parent, {
-                    position,
-                    scale: this.format === 'glb' ? 1 : 12.5,
-                    opacity: 0.95,
-                }));
+                const fitted = skin.length ? projectOntoTriangles(geometry, placementMatrix(placement), skin, TEAR_LIFT) : null;
+                const item = this.attachMesh(`tears-${filled ? 'filled-002' : '001'}-${hand === 'left' ? 'l' : 'r'}`,
+                    fitted || geometry, map, mount || this.faceRoot, { ...(fitted ? {} : placement), opacity: 0.95 });
+                item.ownGeometry = fitted;
+                // The maps are masks around mid grey, made for a brighter
+                // particle material; drawn as they are, a tear is a grey smudge.
+                item.material.color.setScalar(TEAR_BRIGHTNESS);
+                items.push(item);
             } catch (error) {
                 this.report(`眼泪资源加载失败：${error.message}`);
             }
@@ -589,12 +813,8 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, facialBlackWarmShadow, facialBlackMask 
                 this.geometry('jsna-head-gaan/meshes/Geo_gaan.obj'),
                 this.texture('jsna-head-gaan/textures/t_chr_cmmn_head-normal-001_col_alp.png'),
             ]);
-            const item = this.attachMesh('gaan', geometry, map, this.head || this.model, {
-                position: [0.0499, 0.0266, 0.0908],
-                quaternion: [0, 0.205648, 0, 0.978626],
-                scale: this.format === 'glb' ? 1 : 12.5,
-                opacity: 1,
-            });
+            const item = this.attachDraped('gaan', geometry, map, this.faceTriangles(),
+                unityTransform({ position: [0.0499, 0.0266, 0.0908], quaternion: [0, 0.205648, 0, 0.978626] }));
             this.effectGroups.set('blackLines', [item]);
         } catch (error) {
             this.report(`黑线资源加载失败：${error.message}`);
@@ -604,6 +824,7 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, facialBlackWarmShadow, facialBlackMask 
     async applyFutougou() {
         this.clearGroup('futougou');
         if (!this.state.futougou || !this.model) return;
+        const skin = this.faceTriangles({ eyesHidden: true });
         const items = [];
         for (const hand of ['left', 'right']) {
             const suffix = hand === 'left' ? 'l' : 'r';
@@ -613,16 +834,36 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, facialBlackWarmShadow, facialBlackMask 
                     this.geometry(`${base}/meshes/Geo_futougou_${suffix}.obj`),
                     this.texture(`${base}/textures/t_chr_cmmn_eye-normal-001_col_alp.png`),
                 ]);
-                items.push(this.attachMesh(`futougou-${suffix}`, geometry, map, this.head || this.model, {
-                    position: [hand === 'left' ? -0.03885 : 0.03885, 0.052, 0.07937],
-                    scale: this.format === 'glb' ? 1 : 12.5,
-                    opacity: 1,
-                }));
+                const item = this.attachDraped(`futougou-${suffix}`, geometry, map, skin,
+                    unityTransform({ position: [hand === 'left' ? -0.03885 : 0.03885, 0.052, 0.07937] }));
+                this.showThroughHair(item);
+                items.push(item);
             } catch (error) {
                 this.report(`不对称眼资源加载失败：${error.message}`);
             }
         }
         this.effectGroups.set('futougou', items);
+    }
+
+    // Hides the drawn eyes behind the >< quads for one draw. The expression and
+    // talk layers own these weights between frames, so the returned function
+    // puts them back.
+    applyDrawMorphs() {
+        if (!this.effectGroups.get('futougou')?.length) return null;
+        const saved = [];
+        for (const mesh of new Set(this.materialEntries.map(entry => entry.mesh))) {
+            const weights = mesh.morphTargetInfluences;
+            const hide = mesh.morphTargetDictionary?.[HIDE_EYES_MORPH];
+            if (!weights || !Number.isInteger(hide)) continue;
+            for (const [name, index] of Object.entries(mesh.morphTargetDictionary)) {
+                if (!EYE_MORPH.test(name)) continue;
+                saved.push([weights, index, weights[index]]);
+                weights[index] = index === hide ? 1 : 0;
+            }
+        }
+        return () => {
+            for (const [weights, index, value] of saved) weights[index] = value;
+        };
     }
 
     update() {
@@ -657,6 +898,7 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, facialBlackWarmShadow, facialBlackMask 
         this.faceMeshes = [];
         this.model = null;
         this.head = null;
+        this.faceRoot = null;
         this.eyeUnder = { left: null, right: null };
         this.starMaps = [];
         this.starFrame = -1;

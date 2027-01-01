@@ -18,6 +18,11 @@ const CURL_EXE = 'C:\\Windows\\System32\\curl.exe';
 const HAS_CURL = fs.existsSync(CURL_EXE);
 const RANGE_CHUNK_THRESHOLD = 1536 * 1024;
 const RANGE_PART_COUNT = 6;
+// One costume is ~17 files, and a big file is split into RANGE_PART_COUNT
+// transfers. Started all at once they overwhelm a local proxy and time out.
+const MAX_PARALLEL_TRANSFERS = 8;
+const DOWNLOAD_ATTEMPTS = 3;
+const CONNECT_TIMEOUT_SEC = 10;
 
 const PREFIXES = ['/engine/library/file/', '/library/file/'];
 const MIME_BY_EXT = {
@@ -37,6 +42,53 @@ const MIME_BY_EXT = {
   '.bin': 'application/octet-stream',
 };
 
+/** Runs at most `limit` jobs at a time; the rest wait in order. */
+export function createLimiter(limit) {
+  let active = 0;
+  const waiting = [];
+  // A finished job hands its place straight to the next in line, so a newcomer
+  // cannot slip in between.
+  const release = () => {
+    const next = waiting.shift();
+    if (next) next();
+    else active -= 1;
+  };
+  return async job => {
+    if (active >= limit) await new Promise(resolve => waiting.push(resolve));
+    else active += 1;
+    try {
+      return await job();
+    } finally {
+      release();
+    }
+  };
+}
+
+/** Byte sizes of every exported costume file, keyed like resource-manifest.json. */
+export function outfitAssetSizes(manifest) {
+  const sizes = new Map();
+  const prefix = String(manifest?.r2Prefix || 'outfits').replace(/^\/+|\/+$/g, '');
+  for (const outfit of manifest?.outfits || []) {
+    const base = `${prefix}/${outfit.key}`;
+    if (outfit.glb) sizes.set(`${base}/${outfit.key}.glb`, Number(outfit.glb[0]) || 0);
+    for (const [file, size] of outfit.tex || []) sizes.set(`${base}/Texture2D/${file}`, Number(size) || 0);
+    if (outfit.profile) sizes.set(outfit.profile[0], Number(outfit.profile[1]) || 0);
+  }
+  return sizes;
+}
+
+/** Retries a failed download. A missing file (404) is final and not retried. */
+export async function withRetries(attempt, { attempts = DOWNLOAD_ATTEMPTS, delayMs = 800 } = {}) {
+  for (let n = 1; ; n += 1) {
+    try {
+      return await attempt(n);
+    } catch (error) {
+      if (error?.status === 404 || n >= attempts) throw error;
+      await new Promise(resolve => setTimeout(resolve, delayMs * n));
+    }
+  }
+}
+
 export function createR2CacheMirror({ engineDir, cacheDir, getLocalActorPackDir }) {
   const libPath = path.join(engineDir, 'library.json');
   const library = JSON.parse(fs.readFileSync(libPath, 'utf8'));
@@ -44,6 +96,11 @@ export function createR2CacheMirror({ engineDir, cacheDir, getLocalActorPackDir 
   const manifestAssets = fs.existsSync(manifestPath)
     ? (JSON.parse(fs.readFileSync(manifestPath, 'utf8')).assets || {})
     : {};
+  const outfitManifestPath = path.join(engineDir, 'outfit-manifest.json');
+  const outfitSizes = fs.existsSync(outfitManifestPath)
+    ? outfitAssetSizes(JSON.parse(fs.readFileSync(outfitManifestPath, 'utf8')))
+    : new Map();
+  const transfer = createLimiter(MAX_PARALLEL_TRANSFERS);
   const r2Base = String(library?.r2?.baseUrl || 'https://pub-2e2f5c45d3714278ab051f56652e15a6.r2.dev').replace(/\/+$/, '');
   const inFlight = new Map();
 
@@ -73,11 +130,16 @@ export function createR2CacheMirror({ engineDir, cacheDir, getLocalActorPackDir 
   }
 
   async function runCurlDownload(remoteUrl, outPath, { proxyUrl = '', range = '', timeoutSec = 90 } = {}) {
-    const args = ['--fail', '--silent', '--show-error', '--location', '--max-time', String(timeoutSec)];
+    const args = ['--fail', '--silent', '--show-error', '--location',
+      '--connect-timeout', String(CONNECT_TIMEOUT_SEC), '--max-time', String(timeoutSec)];
     if (proxyUrl) args.push('-x', proxyUrl);
     if (range) args.push('--range', range);
     args.push('-o', outPath, remoteUrl);
-    await execFileAsync(CURL_EXE, args, { windowsHide: true, timeout: (timeoutSec + 5) * 1000 });
+    await transfer(() => execFileAsync(CURL_EXE, args, { windowsHide: true, timeout: (timeoutSec + 5) * 1000 }))
+      .catch(error => {
+        if (/returned error: 404\b/.test(error?.stderr || error?.message || '')) error.status = 404;
+        throw error;
+      });
   }
 
   async function downloadRangedCurl(remoteUrl, tmpPath, expectedSize, proxyUrl) {
@@ -93,7 +155,9 @@ export function createR2CacheMirror({ engineDir, cacheDir, getLocalActorPackDir 
       jobs.push(runCurlDownload(remoteUrl, partPath, { proxyUrl, range: `${start}-${end}`, timeoutSec: 90 }));
     }
     try {
-      await Promise.all(jobs);
+      // Wait for every part, so none is still writing when the cleanup runs.
+      const failed = (await Promise.allSettled(jobs)).find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
       const out = fs.createWriteStream(tmpPath);
       try {
         for (const { partPath, expectedLen } of partPaths) {
@@ -117,7 +181,7 @@ export function createR2CacheMirror({ engineDir, cacheDir, getLocalActorPackDir 
   }
 
   async function downloadFromR2Fast(remoteUrl, tmpPath, key) {
-    const expectedSize = Number(manifestAssets?.[key]?.size) || 0;
+    const expectedSize = Number(manifestAssets?.[key]?.size) || outfitSizes.get(key) || 0;
     if (HAS_CURL) {
       const proxyUrl = await detectProxyUrl();
       const proxyChoices = proxyUrl ? [proxyUrl, ''] : [''];
@@ -131,6 +195,7 @@ export function createR2CacheMirror({ engineDir, cacheDir, getLocalActorPackDir 
           return;
         } catch (err) {
           await fsp.unlink(tmpPath).catch(() => {});
+          if (err?.status === 404) throw err;
           if (px && proxyChoices.length > 1) continue;
           console.warn('[R2Cache] curl fast download failed, falling back to fetch:', key, err?.message || err);
         }
@@ -259,7 +324,7 @@ export function createR2CacheMirror({ engineDir, cacheDir, getLocalActorPackDir 
       await fsp.mkdir(path.dirname(dest), { recursive: true });
       const tmp = `${dest}.${crypto.randomUUID()}.tmp`;
       try {
-        await downloadFromR2Fast(remoteUrl, tmp, key);
+        await withRetries(() => downloadFromR2Fast(remoteUrl, tmp, key));
         await fsp.rename(tmp, dest);
       } catch (err) {
         await fsp.unlink(tmp).catch(() => {});

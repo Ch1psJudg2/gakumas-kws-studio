@@ -17,7 +17,7 @@ import {
 } from './core.js?v=20261011-stage-cue-rules-v4';
 import { idolAssetUrls, motionAssetUrls, motionAvailability } from './library-client.js?v=20261017-browser-cache-v1';
 import { idolCostumeVariant, resolveBeatCostume } from './beat-costumes.js?v=20261123-outfits';
-import { GAKUMAS_TEXTURE_KINDS, GAKUMAS_ACTIVE_TEXTURE_KINDS, materialSpecularScale, selectMaterialTextures, setTextureColorSpace, textureDescriptor, textureUsesColorSpace } from './gakumas-materials.js?v=20261201-ttmr-solo1-rampadd';
+import { GAKUMAS_TEXTURE_KINDS, GAKUMAS_ACTIVE_TEXTURE_KINDS, materialSpecularScale, selectMaterialTextures, setTextureColorSpace, textureDescriptor, textureUsesColorSpace } from './gakumas-materials.js?v=20270102-faces-outfits-shading';
 import { injectActorShader } from './gakumas-shader.js?v=20261212-eye-highlight-v1';
 import { actorStencilState, classifyActorPass, configureEyeLayer, placeCharacterShadowLight, shouldCastCharacterShadow, shouldReceiveCharacterShadow } from './gakumas-passes.js?v=20261212-eye-highlight-v1';
 import { HairCoverStage } from './gakumas-hair-cover.js?v=20261202-def-smoothness';
@@ -41,13 +41,13 @@ import { parsePortraitCue, selectPortraitPerformance, portraitPerformanceCandida
 import { StageAttentionController } from './stage-attention.js?v=20270101-fast-gaze';
 import { bindVisemeMorphs } from './dialogue-intent.js?v=20261212-seated-posture-v1';
 import { applyTalkMouthProfile, selectTalkMouthProfile, talkArticulationFromPhase } from './tts-lip-sync.js?v=20261209-egao2-lipsync-v1';
-import { SceneDirector } from './scene-director.js?v=20270101-fast-gaze';
+import { SceneDirector } from './scene-director.js?v=20270102-faces-outfits-shading';
 import { portraitCrowdBudget } from './portrait-crowd-budget.js?v=20261024-crowd-budget-v1';
 import { configureGlbAnimationTarget, detectLivePortraitFormat } from './live-portrait-model.js';
 import { bindGlbMorphTracks } from './glb-morph-tracks.js?v=20260929-face-primitives-v1';
 import { SecondaryMotion, applyHairRestRotationRebase, rebaseHairAnimationTracks, refreshRestInverseBinds } from './gakumas-secondary-motion.js?v=20270102-physics-continuity';
 import { SecondaryMotionProxy, physicsLead, physicsWorkerSupported } from './secondary-motion-proxy.js?v=20270102-physics-continuity';
-import { FacialEffectsStage } from './facial-effects-stage.js?v=20261017-browser-cache-v1';
+import { FacialEffectsStage } from './facial-effects-stage.js?v=20270102-faces-outfits-shading';
 import { loadResourceLibrary } from './asset-runtime.js?v=20261202-profile-bytes';
 import { hashModelBytes, readSecondaryMotionProfile, secondaryMotionProfileForModel, verifiedModelHash } from './secondary-motion-profile.js?v=20261119-agitato';
 import {
@@ -3200,7 +3200,7 @@ export class LivePortraitRuntime {
             if (GAKUMAS_ACTIVE_TEXTURE_KINDS.includes(entry.kind) && entry.url) {
                 try {
                     entry.texture = await texLoader.loadAsync(entry.url);
-                    entry.texture.colorSpace = textureUsesColorSpace(entry.kind) ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+                    entry.texture.colorSpace = textureUsesColorSpace(entry.kind, entry.url) ? THREE.SRGBColorSpace : THREE.NoColorSpace;
                     // RampAdd uses a Unity-authored vertex ID, not the GLB's
                     // flipped mesh UV. Restore the PNG's bottom-to-top axis.
                     entry.texture.flipY = entry.kind === 'rampAdd';
@@ -3415,7 +3415,7 @@ export class LivePortraitRuntime {
             if (GAKUMAS_ACTIVE_TEXTURE_KINDS.includes(entry.kind) && entry.url) {
                 try {
                     entry.texture = await loader.loadAsync(entry.url);
-                    entry.texture.colorSpace = textureUsesColorSpace(entry.kind) ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+                    entry.texture.colorSpace = textureUsesColorSpace(entry.kind, entry.url) ? THREE.SRGBColorSpace : THREE.NoColorSpace;
                     entry.texture.flipY = entry.kind === 'rampAdd';
                     entry.texture.userData.sourceName = entry.name;
                     if (entry.kind === 'ramp' || entry.kind === 'rampAdd') {

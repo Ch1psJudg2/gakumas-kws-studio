@@ -111,7 +111,7 @@
 - 16 位角色的 `Default` 服装 **100% 在本地磁盘**（Tier 1 + Tier 2），因此切换/渲染秒开。
 - 其余 **615 套导出服装**（`outfits/<key>/*`）及全部 **`Solo1` / `Onsen` 服装**均**不在本地磁盘**；首次选用必须走 Tier 3 从 Cloudflare R2（实测在线返回 `HTTP 200 OK`）按需拉取约 **15~20 MB**（1 个 `.glb` + 13~17 张 `.png` + `bundle-derived/<key>.json`）。`cache/r2/idols/hrnm-solo1/` 中已发现上次下载中断残留的 `.glb.*.tmp.part0..5`。
 
-### 代码侧导致“立刻消失且失败后永久消失”的 3 个具体问题
-1. **`public/engine/stage-bridge.js`（`renderFrame` / `renderSplitFrame`）**：切换到尚未 `ready` 的新服装时，`activeEntries` 为空，循环立即对同一角色的旧 `Default` 实例执行 `entry.view.hide()`，在后台下载的十几秒到几十秒期间没有任何回退显示或加载占位，导致人物瞬间从画面消失。
-2. **`public/engine/scene-director.js`（`preload` 第 116~133 行）**：在 `entry.player.ensure(idolId, costume)` 完成前就执行了 `this.costumeEntries.set(entryKey, entry)`；一旦某个贴图或 GLB 下载超时/断连导致 `ensure()` 返回 `false`，失败的 `entry`（`player.ready === false`）**永久留在 `costumeEntries` 中且不会重试**，之后再切回该服装也永远无法加载，直到重启整个应用。
-3. **`server/r2-cache.mjs`（第 41~44 行及 `downloadFromR2Fast`）**：仅读取了 `resource-manifest.json` 而未合并 `outfit-manifest.json` 的文件大小（导致 `outfits/*` 的 `expectedSize` 为 `0`），且浏览器加载新服装时会同时发起约 16~20 个贴图与模型请求，后端瞬间并发拉起十几个 `curl.exe` 冲击本机 `127.0.0.1:7897` 代理，极易触发部分连接断流或超时（如 `hrnm-solo1` 残留分片），需要在服务端限制同源上游并发度并在 `expectedSize` 中纳入 `outfit-manifest.json`。
+### 代码侧的 3 个原因（均已修复）
+1. **`public/engine/stage-bridge.js`**：新服装未就绪时，旧服装实例也被立即隐藏。现在 `castFrame()` 会用同一角色已加载的实例顶替（`standInFor()`，优先当前在场的那套），新服装就绪后自动换上；导出（`deterministic`）时若服装仍未加载成功则直接报错停止，不会导出缺人或穿错衣服的视频。
+2. **`public/engine/scene-director.js`**：加载失败的实例会永久留在 `costumeEntries`。现在失败后由 `discardEntry()` 移除，并按 5 / 15 / 30 / 60 秒间隔自动重试，画面上方会提示原因。
+3. **`server/r2-cache.mjs`**：现已合并 `outfit-manifest.json` 的文件大小用于校验，同时最多 8 个上游传输，超时/断流最多尝试 3 次（404 不重试）。

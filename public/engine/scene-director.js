@@ -128,6 +128,9 @@ export class SceneDirector {
                     return false;
                 }).then(ready => {
                     if (this.controller.signal.aborted) { entry.player.dispose(); return false; }
+                    // Keeping a failed load would make this costume fail for
+                    // the rest of the session; dropped, it can be tried again.
+                    if (!ready) this.discardEntry(entryKey, entry);
                     return ready;
                 });
             }
@@ -163,6 +166,19 @@ export class SceneDirector {
             }));
         }
         return readyEntries.length === pending.length && motionsReady;
+    }
+
+    discardEntry(entryKey, entry) {
+        if (this.costumeEntries.get(entryKey) === entry) this.costumeEntries.delete(entryKey);
+        const idolId = entry.view.idolId;
+        if (this.entries.get(idolId) === entry) {
+            const other = [...this.costumeEntries.values()].find(item => item.view.idolId === idolId);
+            if (other) this.entries.set(idolId, other);
+            else this.entries.delete(idolId);
+        }
+        entry.present = false;
+        try { entry.player.dispose?.(); } catch (error) { console.warn('[SceneDirector] dispose failed', error); }
+        entry.view.dispose();
     }
 
     async sync(slides, index, { animate = true, entryCue = '', deferPresentation = false, onEntryCuePrepared = () => {}, costumes = {} } = {}) {

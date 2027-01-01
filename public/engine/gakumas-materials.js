@@ -112,7 +112,15 @@ export function selectMaterialTextures(material, entries) {
     return { descriptor, bindings, ambiguous, rampAddColor: rampAdd?.color || [1, 1, 1] };
 }
 
-export function textureUsesColorSpace(kind) {
+// The default nasr and krnh packs are the exception: their def/lyr PNGs hold
+// the linear values themselves (neutral ramp offset 128, not 188). Decoding
+// those again pushed the offset far negative, so clothes fell into shadow with
+// ragged lit patches. Their other textures, and the same clothes exported
+// under outfits/, are encoded like everyone else's.
+const LINEAR_DATA_PACK = /(?:^|\/)idols\/(?:nasr|krnh)\//;
+
+export function textureUsesColorSpace(kind, url = '') {
+    if ((kind === 'def' || kind === 'layer') && LINEAR_DATA_PACK.test(String(url))) return false;
     // Gakumas-Player's R2 *_def.png RGB channels are stored sRGB-encoded (alpha
     // stays linear), unlike raw linear BC7 exports. Verified on hmsz and fktn:
     // hardware sRGB decode recovers the exact linear _DefMap values.

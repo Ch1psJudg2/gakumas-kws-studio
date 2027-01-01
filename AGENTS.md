@@ -18,6 +18,9 @@
 - **视线旋转防仰倒（`StageAttentionController`）**：`public/engine/stage-attention.js` 的 `setTarget(id, { x, y }, duration)` 直接把旋转乘到角色根节点 `model.quaternion`（`yaw = x * 26°`、`pitch = -y * 8°`），**必须传归一化坐标且 `y` 严格为 `0`**（`stage-bridge.js` 的 `applyActorGaze` 使用 `x: ±0.45, y: 0` 并在 `setActorPose` 后立即调用 `updateAttention(0)`）。**绝对禁止传入 3D 世界坐标**（如 `y: 16` 会导致播放时人物向后仰翻 `-128°` 倒出镜头消失）。
 - **防卡死显存/内存预算**：必须保持 `DirectLocalResources` 零 Blob 流式解析、贴图最大边长 `1024px`（`public/engine/portrait-texture-budget.js`）、单持久化 `StageRenderer`、串行排队加载、`MAX_LOADED_ACTORS = 6` / `MAX_LOADED_SCENES = 2` 的 LRU 淘汰与 `LivePortraitRuntime.dispose()` 完整几何体/贴图/`ImageBitmap.close()` 销毁；严禁恢复 `BeatPlayerApp.compile()` 全量重编译。
 - **二次运动物理（头发/裙摆）**：跳转、切拍后必须用 `player.settlePhysics(steps)`（不要裸调 `secondaryMotion.reset()`，否则头发会从建模姿势弹开再掉落）；导出逐帧必须传 `updateFrame(dt, { syncPhysics: true })`，不得依赖异步 worker；听者降频只能限制 `maxFixedSteps`，不足 1/60 s 的余量必须保留（清零会让 >60Hz 屏上的头发冻结）。各角色弹簧参数来自游戏还原数据，不要为“手感”随意改动。
+- **面部特效坐标与遮挡（`facial-effects-stage.js`）**：OBJ 与 prefab 坐标是 Unity 左手系，必须经 `unityTransform()` / `parseObj()` 镜像 X 后再挂到 `Head_Face`；各角色脸型不同，眼泪与 `><`、黑线的网格必须按 `faceTriangles()` 贴合到该角色皮肤，否则会悬空或陷进脸里；特效材质保持 `depthTest: true`，否则会透过头发显示。`><`（`unequal-eyes`）须在绘制期间由 `applyDrawMorphs()` 用游戏原生 `b_eye.eye_014` 隐藏原眼睛，绘制后立即还原权重。
+- **`_def` 贴图编码例外**：仅 `idols/nasr`、`idols/krnh` 两个默认包的 `_def` / `_lyr` 是线性数据，其余（含 `outfits/nasr-*`、`outfits/krnh-*`）均为 sRGB，统一由 `textureUsesColorSpace(kind, url)` 判断。
+- **换装加载**：服装未就绪时由 `castFrame()` 用同一角色已加载的服装顶替，严禁直接隐藏；加载失败的实例必须经 `discardEntry()` 移除才能重试。
 
 ## 4. 核心目录、缓存与常用命令速查
 - **服务与构建**：后端入口 `server/index.mjs`（默认 `http://127.0.0.1:4180/`，静态托管 `dist/` 与 `public/`，对代码类资源下发 `Cache-Control: no-cache`）。修改 `src/` 后必须运行 `pnpm build` 才会生效；修改 `public/engine/*.js` 后需同步递增对应 import 及 `public/engine/stage-host.html` 的 `?v=...` 参数。常用校验：`pnpm typecheck`、`pnpm build`、`pnpm test`（12 项单测，含 6 项二次运动物理）。
