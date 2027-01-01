@@ -1,0 +1,330 @@
+{
+  "id": "demo-christmas",
+  "schemaVersion": 1,
+  "meta": {
+    "fps": 60,
+    "width": 1920,
+    "height": 1080,
+    "subtitleStyle": "bilibili-pill",
+    "showSpeakerTagOnPill": false,
+    "defaultPauseSec": 0.35,
+    "title": "示例怪文书：当大家以为只有自己收到P的圣诞礼物时",
+    "totalDuration": 48.23
+  },
+  "cast": [
+    {
+      "id": "fktn",
+      "name": "藤田琴音",
+      "kind": "3d",
+      "costume": "Default"
+    },
+    {
+      "id": "shro",
+      "name": "筱泽广",
+      "kind": "3d",
+      "costume": "Default"
+    },
+    {
+      "id": "ttmr",
+      "name": "月村手毬",
+      "kind": "3d",
+      "costume": "Default"
+    },
+    {
+      "id": "hmsz",
+      "name": "秦谷美铃",
+      "kind": "3d",
+      "costume": "Default"
+    },
+    {
+      "id": "producer",
+      "name": "P",
+      "kind": "2d-silhouette",
+      "costume": "Default"
+    }
+  ],
+  "beats": [
+    {
+      "id": "b001",
+      "speaker": "fktn",
+      "text": "不行～～！笑得停不下来啊～～！制作人居然只给我一个人准备了秘密礼物！",
+      "ttsText": "だめ〜〜！笑いが止まらないよ〜〜！プロデューサーったら、あたしだけに秘密のプレゼントを用意してくれるなんて！",
+      "irodoriCaption": "とても嬉しそうに、少し浮かれた明るい声で話す。",
+      "layout": "single",
+      "shot": "medium",
+      "background": {
+        "type": "3d",
+        "value": "env_3d_adv_classroom-00-00-noon"
+      },
+      "actors": [
+        {
+          "id": "fktn",
+          "kind": "3d",
+          "slot": "center",
+          "costume": "Default",
+          "cue": "mot_all_chr_fktn_koufun-001_in_b",
+          "face": "mot_all_chr_cmmn_glad-b-001_in_f",
+          "effects": [],
+          "gaze": "camera",
+          "dimmed": false
+        }
+      ],
+      "props": [],
+      "transition": "none",
+      "filter": "none",
+      "bgm": {
+        "action": "keep",
+        "file": "",
+        "volume": 0.45
+      },
+      "sfx": [],
+      "pauseAfterSec": 0.35,
+      "transitionDurationSec": 0,
+      "startTime": 0,
+      "speechStart": 0,
+      "speechDuration": 9.5,
+      "duration": 9.85
+    },
+    {
+      "id": "b002",
+      "speaker": "producer",
+      "text": "（……糟了，刚才为了不让气氛尴尬，对每个人都说了「这是秘密」……）",
+      "ttsText": "……まずいな、さっき気まずくならないように、みんなに「これは秘密だ」と言ってしまった……",
+      "irodoriCaption": "焦りを押し殺した、心の中で呟く落ち着いた男性の声。",
+      "layout": "single",
+      "shot": "medium",
+      "background": {
+        "type": "3d",
+        "value": "env_3d_adv_classroom-00-00-noon"
+      },
+      "actors": [
+        {
+          "id": "producer",
+          "kind": "2d-silhouette",
+          "slot": "center",
+          "pose": "default",
+          "dimmed": false
+        }
+      ],
+      "props": [],
+      "transition": "none",
+      "filter": "thought-vignette",
+      "bgm": {
+        "action": "keep",
+        "file": "",
+        "volume": 0.45
+      },
+      "sfx": [],
+      "pauseAfterSec": 0.35,
+      "transitionDurationSec": 0,
+      "startTime": 9.85,
+      "speechStart": 9.85,
+      "speechDuration": 7.83,
+      "duration": 8.18
+    },
+    {
+      "id": "b003",
+      "speaker": "shro",
+      "text": "……其实昨天，制作人偷偷塞给了我一个「只属于我」的小礼物呢。",
+      "ttsText": "……実は昨日、プロデューサーがわたしだけの秘密のプレゼントをくれたんだ。",
+      "irodoriCaption": "静かでマイペースに、でも少し嬉しそうに微笑む声。",
+      "layout": "split",
+      "shot": "bust",
+      "background": {
+        "type": "3d",
+        "value": "env_3d_adv_classroom-00-00-noon"
+      },
+      "actors": [
+        {
+          "id": "ttmr",
+          "kind": "3d",
+          "slot": "left",
+          "costume": "Default",
+          "cue": "mot_all_chr_cmmn_think-002_in_b",
+          "face": "mot_all_chr_cmmn_facial-all-jito1-egao2_in_f",
+          "effects": [],
+          "gaze": "right",
+          "dimmed": true
+        },
+        {
+          "id": "shro",
+          "kind": "3d",
+          "slot": "right",
+          "costume": "Default",
+          "cue": "mot_all_chr_cmmn_tereru-a-001_in_b",
+          "face": "mot_all_chr_cmmn_tereru-a-001_in_f",
+          "effects": [],
+          "gaze": "left",
+          "dimmed": false
+        }
+      ],
+      "props": [
+        {
+          "id": "p1",
+          "src": "/engine/assets/Stickers/筱泽广-OK.gif",
+          "x": 0.84,
+          "y": 0.3,
+          "scale": 0.72,
+          "anim": "pop"
+        }
+      ],
+      "transition": "none",
+      "filter": "none",
+      "bgm": {
+        "action": "keep",
+        "file": "",
+        "volume": 0.45
+      },
+      "sfx": [],
+      "pauseAfterSec": 0.35,
+      "transitionDurationSec": 0,
+      "startTime": 18.03,
+      "speechStart": 18.03,
+      "speechDuration": 6.5,
+      "duration": 6.85
+    },
+    {
+      "id": "b004",
+      "speaker": "ttmr",
+      "text": "哈！？等等筱泽，他跟我说的，明明也是「千万别告诉其他人」啊！？",
+      "ttsText": "はぁ！？ちょっと待って篠澤、プロデューサーがあたしに言ったのも「他の人には内緒」だったんだけど！？",
+      "irodoriCaption": "驚いて声を上げ、少しムッとしてツッコむ。",
+      "layout": "split",
+      "shot": "bust",
+      "background": {
+        "type": "3d",
+        "value": "env_3d_adv_classroom-00-00-noon"
+      },
+      "actors": [
+        {
+          "id": "ttmr",
+          "kind": "3d",
+          "slot": "left",
+          "costume": "Default",
+          "cue": "mot_all_chr_cmmn_odoroku-001_in_b",
+          "face": "mot_all_chr_cmmn_odoroku-001_in_f",
+          "effects": [],
+          "gaze": "right",
+          "dimmed": false
+        },
+        {
+          "id": "shro",
+          "kind": "3d",
+          "slot": "right",
+          "costume": "Default",
+          "cue": "mot_all_chr_cmmn_odoroku-002_in_b",
+          "face": "mot_all_chr_cmmn_odoroku-002_in_f",
+          "effects": [],
+          "gaze": "left",
+          "dimmed": true
+        }
+      ],
+      "props": [],
+      "transition": "none",
+      "filter": "none",
+      "bgm": {
+        "action": "keep",
+        "file": "",
+        "volume": 0.45
+      },
+      "sfx": [],
+      "pauseAfterSec": 0.35,
+      "transitionDurationSec": 0,
+      "startTime": 24.88,
+      "speechStart": 24.88,
+      "speechDuration": 8.67,
+      "duration": 9.02
+    },
+    {
+      "id": "b005",
+      "speaker": "hmsz",
+      "text": "……原来如此。制作人阁下，看来今晚有必要好好聊聊「时间管理」了呢♪",
+      "ttsText": "……なるほど。プロデューサーさん、今夜はゆっくり「時間管理」についてお話しする必要がありそうですね♪",
+      "irodoriCaption": "おっとり穏やかだが、少し圧を含んで微笑む声。",
+      "layout": "single",
+      "shot": "close",
+      "background": {
+        "type": "3d",
+        "value": "env_3d_adv_classroom-00-00-evening"
+      },
+      "actors": [
+        {
+          "id": "hmsz",
+          "kind": "3d",
+          "slot": "center",
+          "costume": "Default",
+          "cue": "mot_all_chr_cmmn_yubisasi-001_in_b",
+          "face": "mot_all_chr_cmmn_facial-all-jito1-egao2_in_f",
+          "effects": [],
+          "gaze": "camera",
+          "dimmed": false
+        }
+      ],
+      "props": [],
+      "transition": "clock",
+      "filter": "none",
+      "bgm": {
+        "action": "keep",
+        "file": "",
+        "volume": 0.45
+      },
+      "sfx": [],
+      "pauseAfterSec": 0.45,
+      "transitionDurationSec": 0.55,
+      "startTime": 33.9,
+      "speechStart": 34.45,
+      "speechDuration": 8.83,
+      "duration": 9.83
+    },
+    {
+      "id": "b006",
+      "speaker": "producer",
+      "text": "等、等一下！美铃，听我解释——！",
+      "ttsText": "ま、待ってくれ！美鈴、説明させてくれ——！",
+      "irodoriCaption": "焦って慌てふためく成人男性の声。",
+      "layout": "duo",
+      "shot": "medium",
+      "background": {
+        "type": "3d",
+        "value": "env_3d_adv_classroom-00-00-evening"
+      },
+      "actors": [
+        {
+          "id": "producer",
+          "kind": "2d-silhouette",
+          "slot": "left",
+          "pose": "default",
+          "dimmed": false
+        },
+        {
+          "id": "hmsz",
+          "kind": "3d",
+          "slot": "right",
+          "costume": "Default",
+          "cue": "mot_all_chr_cmmn_angry-003_in_b",
+          "face": "mot_all_chr_cmmn_angry-003_in_f",
+          "effects": [
+            "black-lines"
+          ],
+          "gaze": "left",
+          "dimmed": false
+        }
+      ],
+      "props": [],
+      "transition": "none",
+      "filter": "none",
+      "bgm": {
+        "action": "keep",
+        "file": "",
+        "volume": 0.45
+      },
+      "sfx": [],
+      "pauseAfterSec": 0.5,
+      "transitionDurationSec": 0,
+      "startTime": 43.73,
+      "speechStart": 43.73,
+      "speechDuration": 4,
+      "duration": 4.5
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gakumas KWS 3D Stage Host</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+    }
+    #kwsStage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+    }
+    #kwsStageBackground {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      display: none;
+    }
+    .kws-hidden-ui {
+      display: none !important;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="kwsStage" data-shot="medium">
+    <div id="kwsStageBackground"></div>
+  </div>
+  <!-- Hidden compatibility stubs expected by BeatPlayerApp -->
+  <div class="kws-hidden-ui">
+    <textarea id="kwsBeatScript"></textarea>
+    <div id="kwsBeatDialogueCard"></div>
+    <div id="kwsBeatPortrait"></div>
+    <div id="kwsBeatChoices"><div id="kwsBeatChoiceList"></div></div>
+    <div id="kwsBeatProgress"></div>
+    <div id="kwsBeatSpeaker"></div>
+    <div id="kwsBeatText"></div>
+    <div id="kwsBeatShot"></div>
+    <div id="kwsBeatStatus"></div>
+    <div id="kwsBeatDiagnostics"></div>
+  </div>
+  <script type="module" src="./stage-bridge.js?v=20270101-fast-gaze"></script>
+</body>
+</html>

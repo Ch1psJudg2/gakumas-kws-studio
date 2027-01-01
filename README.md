@@ -1,0 +1,68 @@
+# 初星怪文书工坊 (Gakumas KWS Studio)
+
+专为《学园偶像大师》同人怪文书打造的 **本地 3D 可视化剪辑 + AI Agent 自动化编排 + Irodori-TTS 配音 + 1080p MP4 一键导出** 工作台。
+
+## 核心亮点
+
+- **开箱即用的 3D 游戏渲染内核与素材库**：复用 `Gakumas-Player` 的 Three.js 卡通着色器、二次运动物理与 Cloudflare R2 公开资源库（覆盖 **16 位角色含冰渡香名江、617 套服装、119 个场景、全量动作/表情与脸部特效**），首次加载自动落盘缓存至 `cache/r2/`，之后离线秒开。
+- **还原高赞 B 站怪文书视觉风格**：默认采用角色专属配色半透明圆角字幕框（可一键切换为游戏原生 ADV 渐变姓名条对话框），原生支持**双人分屏（发言高亮/听者压暗）**、**P 黑西装剪影立绘**、**道具/表情贴图叠加**、**时钟/色条/淡入淡出转场**与**回忆黑白/心理暗角滤镜**。
+- **Irodori-TTS 本地配音深度适配**：支持 OpenAI 兼容 API（含随项目提供的 `tools/irodori-caption-server.py` 逐句日语语气描述服务）与 Gradio 接口，内置 **180 条学马仕专名假名发音替换词典**，自动提取 30Hz 口型包络曲线并按真实 WAV 时长重排全剧时间轴。未安装 Irodori 前可先用内置占位模式无缝排戏。
+- **AI Agent 极度友好（三合一）**：结构化 `.kws.json` 工程（带 `manualOverrides` 保护人类微调）+ `cli/kws.mjs` 命令行工具 + `mcp/kws-mcp-server.mjs` 本地 MCP Server + `skills/gakumas-kws-creator/SKILL.md` 导演规范。
+- **本机 DMM 游戏只读扫描扩展**：可选在「设置 → DMM 扫描」里只读扫描本机 DMM 版游戏目录并提取官方高清 2D ADV 背景图。
+
+---
+
+## 快速启动
+
+```powershell
+# 1. 构建前端并启动一体化本地服务（默认 http://127.0.0.1:4180/）
+pnpm build
+pnpm start
+
+# 或开发热更新模式（前端 5173 + 后端 4180）
+pnpm dev
+```
+
+打开浏览器访问 **`http://127.0.0.1:4180/`** 即可看到内置可播放的 3D 示例怪文书工程。
+
+---
+
+## 接入本地 Irodori-TTS（下载安装好后执行）
+
+1. 在你的 Irodori-TTS Python 环境中，使用随本项目附带的启动脚本拉起支持逐句语气描述 (`irodori-caption`) 的本地 API 服务：
+   ```powershell
+   python tools/irodori-caption-server.py --install-dir "你的Irodori目录" --checkpoint "模型路径.safetensors" --port 7862
+   ```
+   将各角色参考音频或说话人向量放入 Irodori 目录的 `voices/<音源ID>.wav`（或 `.speaker.safetensors`）。
+2. 打开工坊右上角「**设置 → Irodori-TTS 配音配置**」：
+   - 配音工作模式切换为 **「本机 Irodori-TTS 实时合成」**
+   - 填写服务地址 `http://127.0.0.1:7862`（OpenAI 兼容 API）
+   - 在下方映射表填入各角色的 Voice ID，点击「**检测 Irodori 连接**」→ 保存
+3. 点击顶部「**批量配音**」（或由 AI Agent 直接调用 `kws_synthesize_tts`），即可全剧生成日配 WAV、自动同步 3D 嘴型与时间轴时长！
+
+---
+
+## AI Agent 接入（CLI & MCP Server）
+
+### 方式 1：MCP Server（推荐）
+在 Antigravity / Claude Code / Cursor 的 MCP 配置中添加：
+```json
+{
+  "mcpServers": {
+    "gakumas-kws-studio": {
+      "command": "node",
+      "args": ["d:/怪文书项目/mcp/kws-mcp-server.mjs"]
+    }
+  }
+}
+```
+同时参考 [skills/gakumas-kws-creator/SKILL.md](skills/gakumas-kws-creator/SKILL.md) 导演规范。
+
+### 方式 2：CLI 工具
+```powershell
+node cli/kws.mjs catalog idols
+node cli/kws.mjs catalog scenes --search classroom
+node cli/kws.mjs compile my_story.md --id my-ep01 --title "第1话"
+node cli/kws.mjs tts my-ep01
+node cli/kws.mjs validate my-ep01
+```

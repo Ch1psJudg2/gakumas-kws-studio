@@ -1,0 +1,336 @@
+// Streaming Deterministic 1080p MP4 Exporter using FFmpeg (NVENC RTX GPU / libx264 fallback)
+// + Full Multi-Track Audio Mixing (Voice WAVs + BGM with fade + SFX with precise adelay).
+
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const STUDIO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * Resolve ffmpeg.exe reliably even before a fresh Windows shell picks up updated PATH after winget install.
+ */
+export async function resolveFfmpegPath(configured = 'ffmpeg') {
+  const candidates = [];
+  if (configured && configured !== 'ffmpeg') candidates.push(configured);
+  candidates.push(path.join(STUDIO_ROOT, 'tools', 'ffmpeg', 'ffmpeg.exe'));
+  candidates.push('ffmpeg');
+
+  // Check common WinGet / Scoop / Chocolatey install paths on Windows
+  const localAppData = process.env.LOCALAPPDATA || '';
+  if (localAppData) {
+    const wingetLinks = path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe');
+    candidates.push(wingetLinks);
+    const wingetPkgs = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
+    try {
+      const dirs = await fsp.readdir(wingetPkgs);
+      for (const d of dirs) {
+        if (!/ffmpeg/i.test(d)) continue;
+        const base = path.join(wingetPkgs, d);
+        const sub = await fsp.readdir(base).catch(() => []);
+        for (const s of sub) {
+          const p1 = path.join(base, s, 'bin', 'ffmpeg.exe');
+          if (fs.existsSync(p1)) candidates.push(p1);
+        }
+        const p0 = path.join(base, 'bin', 'ffmpeg.exe');
+        if (fs.existsSync(p0)) candidates.push(p0);
+      }
+    } catch { /* ignore */ }
+  }
+
+  for (const bin of candidates) {
+    try {
+      const { stdout } = await execFileAsync(bin, ['-version'], { timeout: 5000 });
+      const firstLine = (stdout || '').split(/\r?\n/)[0] || '';
+      return { found: true, path: bin, version: firstLine.trim() };
+    } catch { /* try next */ }
+  }
+  return { found: false, path: '', version: '' };
+}
+
+export async function probeNvenc(ffmpegPath) {
+  try {
+    const { stdout } = await execFileAsync(ffmpegPath, ['-hide_banner', '-encoders'], { timeout: 5000 });
+    return /\bh264_nvenc\b/.test(stdout || '');
+  } catch {
+    return false;
+  }
+}
+
+export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsConfig }) {
+  fs.mkdirSync(exportsDir, { recursive: true });
+  const sessions = new Map();
+
+  async function getCapabilities() {
+    const cfg = getTtsConfig();
+    const info = await resolveFfmpegPath(cfg.ffmpegPath || 'ffmpeg');
+    const nvenc = info.found ? await probeNvenc(info.path) : false;
+    return { ...info, nvenc };
+  }
+
+  async function startSession({ projectId, project, fps = 30, width = 1920, height = 1080, encoder = 'auto', imageFormat = 'mjpeg' }) {
+    const cap = await getCapabilities();
+    if (!cap.found) {
+      throw new Error('未检测到 ffmpeg。请确认 ffmpeg 已安装并在系统 PATH 中（或在「设置」里填写 ffmpeg.exe 路径）。');
+    }
+
+    const id = crypto.randomUUID();
+    const tmpDir = path.join(os.tmpdir(), `kws-export-${id}`);
+    await fsp.mkdir(tmpDir, { recursive: true });
+    const rawVideoPath = path.join(tmpDir, 'video-only.mp4');
+
+    const useNvenc = encoder === 'nvenc' || (encoder === 'auto' && cap.nvenc);
+    const vCodecArgs = useNvenc
+      ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '19', '-pix_fmt', 'yuv420p']
+      : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p'];
+
+    const args = [
+      '-y',
+      '-f', 'image2pipe',
+      '-vcodec', imageFormat === 'png' ? 'png' : 'mjpeg',
+      '-framerate', String(fps),
+      '-i', 'pipe:0',
+      '-vf', `scale=${width}:${height}:flags=lanczos`,
+      ...vCodecArgs,
+      '-movflags', '+faststart',
+      rawVideoPath,
+    ];
+
+    const proc = spawn(cap.path, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    const stderrChunks = [];
+    proc.stderr.on('data', chunk => {
+      stderrChunks.push(chunk.toString('utf8'));
+      if (stderrChunks.length > 40) stderrChunks.shift();
+    });
+
+    const exitPromise = new Promise((resolve, reject) => {
+      proc.on('error', reject);
+      proc.on('close', code => {
+        if (code === 0) resolve();
+        else reject(new Error(`FFmpeg 视频编码退出码 ${code}: ${stderrChunks.join('').slice(-400)}`));
+      });
+    });
+
+    const session = {
+      id,
+      projectId,
+      project,
+      fps,
+      width,
+      height,
+      encoder: useNvenc ? 'h264_nvenc' : 'libx264',
+      ffmpegPath: cap.path,
+      tmpDir,
+      rawVideoPath,
+      proc,
+      exitPromise,
+      framesWritten: 0,
+      aborted: false,
+      startedAt: Date.now(),
+    };
+    sessions.set(id, session);
+    return { sessionId: id, encoder: session.encoder };
+  }
+
+  async function writeFrame(sessionId, jpegBuffer) {
+    const session = sessions.get(sessionId);
+    if (!session || session.aborted) throw new Error('导出会话不存在或已取消');
+    const ok = session.proc.stdin.write(jpegBuffer);
+    session.framesWritten += 1;
+    if (!ok) {
+      await new Promise(resolve => session.proc.stdin.once('drain', resolve));
+    }
+    return { framesWritten: session.framesWritten };
+  }
+
+  function resolveMediaFile(ref, kind, projectId) {
+    if (!ref) return '';
+    const clean = String(ref).replace(/^\/+/, '');
+    if (clean.startsWith('projects-files/')) {
+      const p = path.resolve(projectsDir, ...clean.slice('projects-files/'.length).split('/').map(decodeURIComponent));
+      if (fs.existsSync(p)) return p;
+    }
+    if (clean.startsWith('media/')) {
+      const p = path.resolve(mediaDir, ...clean.slice('media/'.length).split('/').map(decodeURIComponent));
+      if (fs.existsSync(p)) return p;
+    }
+    const inProject = path.resolve(projectsDir, projectId, clean);
+    if (fs.existsSync(inProject)) return inProject;
+    const inKind = path.resolve(mediaDir, kind, clean);
+    if (fs.existsSync(inKind)) return inKind;
+    return '';
+  }
+
+  async function finishSession(sessionId) {
+    const session = sessions.get(sessionId);
+    if (!session) throw new Error('导出会话不存在');
+
+    try {
+      session.proc.stdin.end();
+      await session.exitPromise;
+
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const safeName = String(session.projectId || 'kws').replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]/g, '_');
+      const finalFileName = `${safeName}-${stamp}.mp4`;
+      const finalPath = path.join(exportsDir, finalFileName);
+
+      // Collect all real audio events (voice WAVs, BGM spans, SFX)
+      const beats = session.project?.beats || [];
+      const totalDur = Math.max(0.5, Number(session.project?.meta?.totalDuration) || (session.framesWritten / session.fps));
+      const audioClips = [];
+
+      // 1. Dialogue voices
+      for (const b of beats) {
+        const ref = b.voice?.audioRelPath || b.voice?.audioUrl;
+        if (!ref) continue;
+        const file = resolveMediaFile(ref, 'audio', session.projectId);
+        if (!file) continue;
+        audioClips.push({
+          file,
+          delayMs: Math.max(0, Math.round((Number(b.speechStart ?? b.startTime) || 0) * 1000)),
+          volume: 1.0,
+          loop: false,
+          maxDur: null,
+        });
+      }
+
+      // 2. SFX events
+      for (const b of beats) {
+        for (const sfx of b.sfx || []) {
+          const file = resolveMediaFile(sfx.file, 'sfx', session.projectId);
+          if (!file) continue;
+          audioClips.push({
+            file,
+            delayMs: Math.max(0, Math.round(((Number(b.startTime) || 0) + (Number(sfx.offsetSec) || 0)) * 1000)),
+            volume: Number.isFinite(Number(sfx.volume)) ? Number(sfx.volume) : 0.85,
+            loop: false,
+            maxDur: null,
+          });
+        }
+      }
+
+      // 3. BGM spans
+      let activeBgm = null;
+      const flushBgm = endSec => {
+        if (!activeBgm) return;
+        const dur = Math.max(0.2, endSec - activeBgm.startSec);
+        audioClips.push({
+          file: activeBgm.file,
+          delayMs: Math.max(0, Math.round(activeBgm.startSec * 1000)),
+          volume: activeBgm.volume,
+          loop: true,
+          maxDur: dur,
+        });
+        activeBgm = null;
+      };
+      for (const b of beats) {
+        const action = b.bgm?.action || 'keep';
+        if (action === 'stop') {
+          flushBgm(Number(b.startTime) || 0);
+        } else if (action === 'play' && b.bgm?.file) {
+          const file = resolveMediaFile(b.bgm.file, 'bgm', session.projectId);
+          if (file) {
+            if (!activeBgm || activeBgm.file !== file) {
+              flushBgm(Number(b.startTime) || 0);
+              activeBgm = {
+                file,
+                startSec: Number(b.startTime) || 0,
+                volume: Number.isFinite(Number(b.bgm.volume)) ? Number(b.bgm.volume) : 0.35,
+              };
+            }
+          }
+        }
+      }
+      flushBgm(totalDur);
+
+      if (audioClips.length === 0) {
+        // Add silent stereo AAC track so Bilibili/players always see valid A+V MP4
+        await execFileAsync(session.ffmpegPath, [
+          '-y',
+          '-i', session.rawVideoPath,
+          '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+          '-c:v', 'copy',
+          '-c:a', 'aac', '-b:a', '192k',
+          '-shortest',
+          '-movflags', '+faststart',
+          finalPath,
+        ], { timeout: 600000 });
+      } else {
+        // Limit direct inputs to 64 per pass; mix via filter_complex
+        const limited = audioClips.slice(0, 64);
+        const muxArgs = ['-y', '-i', session.rawVideoPath];
+        const filterParts = [];
+        const mixLabels = [];
+
+        limited.forEach((clip, idx) => {
+          const inputIndex = idx + 1;
+          if (clip.loop) muxArgs.push('-stream_loop', '-1');
+          muxArgs.push('-i', clip.file);
+
+          const chain = [`aresample=48000`, `aformat=sample_fmts=fltp:channel_layouts=stereo`];
+          if (clip.maxDur) {
+            chain.push(`atrim=0:${clip.maxDur.toFixed(3)}`);
+            if (clip.maxDur > 1.2) {
+              chain.push(`afade=t=in:st=0:d=0.4`, `afade=t=out:st=${Math.max(0, clip.maxDur - 0.6).toFixed(3)}:d=0.6`);
+            }
+          }
+          chain.push(`volume=${clip.volume.toFixed(3)}`);
+          if (clip.delayMs > 0) chain.push(`adelay=${clip.delayMs}|${clip.delayMs}`);
+          const label = `a${idx}`;
+          filterParts.push(`[${inputIndex}:a]${chain.join(',')}[${label}]`);
+          mixLabels.push(`[${label}]`);
+        });
+
+        filterParts.push(
+          `${mixLabels.join('')}amix=inputs=${limited.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`
+        );
+
+        muxArgs.push(
+          '-filter_complex', filterParts.join(';'),
+          '-map', '0:v:0',
+          '-map', '[aout]',
+          '-c:v', 'copy',
+          '-c:a', 'aac', '-b:a', '256k', '-ar', '48000',
+          '-t', totalDur.toFixed(3),
+          '-movflags', '+faststart',
+          finalPath,
+        );
+
+        await execFileAsync(session.ffmpegPath, muxArgs, { timeout: 900000, maxBuffer: 8 * 1024 * 1024 });
+      }
+
+      const stat = await fsp.stat(finalPath);
+      return {
+        fileName: finalFileName,
+        filePath: finalPath,
+        url: `/exports/${encodeURIComponent(finalFileName)}`,
+        sizeBytes: stat.size,
+        sizeMB: Math.round((stat.size / 1024 / 1024) * 100) / 100,
+        frames: session.framesWritten,
+        encoder: session.encoder,
+        elapsedSec: Math.round((Date.now() - session.startedAt) / 100) / 10,
+      };
+    } finally {
+      sessions.delete(sessionId);
+      await fsp.rm(session.tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  async function cancelSession(sessionId) {
+    const session = sessions.get(sessionId);
+    if (!session) return { ok: true };
+    session.aborted = true;
+    try { session.proc.kill('SIGKILL'); } catch { /* ignore */ }
+    sessions.delete(sessionId);
+    await fsp.rm(session.tmpDir, { recursive: true, force: true }).catch(() => {});
+    return { ok: true };
+  }
+
+  return { getCapabilities, startSession, writeFrame, finishSession, cancelSession };
+}
