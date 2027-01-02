@@ -29,6 +29,7 @@
 - **特写构图**：只改 `public/engine/beat-shot-framing.js`，数值是身高的比例，不要按角色写死坐标。
 - **背景目录**：由 `server/backgrounds.mjs` 生成，3D 场景只列 `beat-scene-assets.js` 里登记过的。新登记的场景要先实际渲染检查；白屏、穿墙、挡住人物的 26 个已经剔除，不要加回。旧工程的场景编号由 `sceneDirName()` 换算。
 - **`stage-host.html` 的 `color-scheme` 必须和主界面一致**（`dark`），否则浏览器会在内嵌页下垫不透明白底，2D 背景在预览里全部变白。
+- **导入的背景**：经 `server/media-import.mjs` 存到 `media/backgrounds/<分类>/`（不入库），分类由 `shared/background-folders.mjs` 按子文件夹得出；正在被工程使用的图不得删除。
 - **动图**：GIF/WebP 贴图由 `src/lib/pictures.ts` 解码，按句内时间取帧，不要直接 `drawImage` 一个 `<img>`（只有第一帧）。
 - **星星眼**：游戏只给 13 位角色做了贴图。`hkne`、`krnh`、`nasr` 由 `star-eye-compose.js` 用各自的原眼睛贴图叠加星光合成，这是用户要求的例外。
 - **导出编码**：`src/lib/frame-encoder.ts` 默认用 WebCodecs 出 H.264，ffmpeg 只封装；不可用时退回 JPEG + NVENC/x264。不要用主线程的 `canvas.toBlob`：窗口在后台时每帧会等约 1 秒。画质参数在 `shared/export-quality.mjs`。

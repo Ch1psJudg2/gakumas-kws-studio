@@ -24,6 +24,7 @@ import {
 import { anchorAt, backgroundStart, isClipActive, mediaKind } from '../shared/clips.mjs';
 import { TRANSITION_SOUND, transitionSounds } from '../shared/transition.mjs';
 import { orderBeatsForBatchSynthesis } from '../shared/voice-order.mjs';
+import { droppedFiles, type FolderFile } from './lib/dropped-files';
 import { ApiError, api } from './lib/api';
 import { pauseMedia, playMedia, prepareMedia, readDuration, releaseMedia, setVolume } from './lib/clip-media';
 import { DEFAULT_TEXT_Y, clipAtPoint, composeStudioFrame, findBeatAtTime } from './lib/compositor';
@@ -1167,10 +1168,6 @@ export default function App() {
     }
   }, [showToast]);
 
-  const handleUploadBackground = useCallback(async (file: File) => {
-    const url = await handleUploadMedia('backgrounds', file);
-    if (url) changeBeat(selectedRef.current, b => ({ ...b, background: { ...b.background, type: '2d', value: url } }));
-  }, [changeBeat, handleUploadMedia]);
 
   // Puts assets on the timeline, one after the other.
   const addAssets = useCallback(async (assets: MediaAsset[], timeSec: number, point?: { x: number; y: number }) => {
@@ -1227,6 +1224,58 @@ export default function App() {
     changeBeat(selectedRef.current, b => ({ ...b, background: { ...b.background, type, value } }));
     showToast(`当前句的背景：${name}`);
   }, [changeBeat, showToast]);
+  // Copies pictures into the library. A single one is used right away.
+  const handleImportBackgrounds = useCallback(async (picked: FolderFile[]) => {
+    const wanted = picked.filter(({ file }) => mediaKind(file.name) === 'image');
+    if (!wanted.length) {
+      if (picked.length) setNotice({ title: '没有可导入的图片', message: '背景支持 PNG、JPG、WebP、GIF、BMP 和 AVIF。' });
+      return;
+    }
+    if (jobAbortRef.current) {
+      showToast('请等当前任务完成后再导入');
+      return;
+    }
+    await startJob('import', wanted.length, async (report, signal) => {
+      let added = 0;
+      let known = 0;
+      let single: { url: string; name: string } | null = null;
+      const failed: string[] = [];
+      for (const [index, { file, folder }] of wanted.entries()) {
+        if (signal.aborted) break;
+        report({ done: index, detail: file.name });
+        try {
+          const asset = await api.importBackground(file, folder);
+          if (asset.known) known += 1;
+          else added += 1;
+          single = asset;
+        } catch (e) {
+          failed.push(`${file.name}：${errorText(e)}`);
+        }
+      }
+      setMedia((await api.getMedia()).media);
+      if (single && wanted.length === 1) handleApplyBackground('2d', single.url, single.name);
+      const other = picked.length - wanted.length;
+      const summary = [`导入了 ${added} 张背景`, known && `${known} 张已经在库里`, other && `跳过 ${other} 个非图片文件`].filter(Boolean).join('，');
+      if (failed.length) setNotice({ title: '有图片没有导入', message: `${summary}。${failed.length} 张失败：\n${failed.slice(0, 8).join('\n')}` });
+      else showToast(summary);
+    });
+  }, [handleApplyBackground, showToast, startJob]);
+
+  /** Removes imported backgrounds. Those that a project uses stay. */
+  const handleDeleteBackgrounds = useCallback(async (items: Array<{ url: string; name: string }>, label: string) => {
+    const doc = JSON.stringify(projectRef.current);
+    const free = items.filter(item => !doc.includes(JSON.stringify(item.url)));
+    const used = items.length - free.length;
+    if (!free.length) {
+      setNotice({ title: '背景正在使用', message: `“${label}”还在当前工程里，请先给那一句换一张背景。` });
+      return;
+    }
+    if (!window.confirm(`从背景库删除${items.length > 1 ? `“${label}”里的 ${free.length} 张图片` : `“${label}”`}？你电脑上的原文件不受影响。`)) return;
+    let kept = used;
+    for (const item of free) await api.deleteMedia(item.url).catch(() => { kept += 1; });
+    setMedia((await api.getMedia()).media);
+    showToast(kept ? `已删除 ${items.length - kept} 张，${kept} 张还在工程里使用` : `已删除 ${items.length} 张`);
+  }, [showToast]);
   const handleDeleteAsset = useCallback(async (asset: MediaAsset) => {
     if (JSON.stringify(projectRef.current).includes(JSON.stringify(asset.url))) {
       setNotice({ title: '素材正在使用', message: `“${asset.name}”还在当前工程里，请先从时间轴或背景里移除。` });
@@ -1265,6 +1314,10 @@ export default function App() {
       const view = target.closest('.viewport')?.getBoundingClientRect();
       const { clientX, clientY } = e;
       const dragged = e.dataTransfer.getData(ASSET_DRAG_TYPE);
+      if (target.closest('[data-drop="background"]')) {
+        if (!dragged) await handleImportBackgrounds(await droppedFiles(e.dataTransfer));
+        return;
+      }
       const files = [...e.dataTransfer.files];
       const assets: MediaAsset[] = dragged ? [JSON.parse(dragged)] : await handleImport(files);
       if (inner) await addAssets(assets, (clientX - inner.left) / pxPerSecRef.current);
@@ -1280,7 +1333,7 @@ export default function App() {
       window.removeEventListener('dragend', onEnd);
       window.removeEventListener('drop', onDrop);
     };
-  }, [addAssets, dropsAllowed, handleImport]);
+  }, [addAssets, dropsAllowed, handleImport, handleImportBackgrounds]);
 
   // Clips can be picked up right in the picture.
   const handleViewportPointer = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1438,7 +1491,9 @@ export default function App() {
               current={selectedBeat?.background}
               onApply={handleApplyBackground}
               onApplyToAll={handleShareBackground}
-              onUpload={handleUploadBackground}
+              importing={Boolean(job)}
+              onImport={handleImportBackgrounds}
+              onDelete={handleDeleteBackgrounds}
             />
           ) : libraryTab === 'media' ? (
             <MediaPanel

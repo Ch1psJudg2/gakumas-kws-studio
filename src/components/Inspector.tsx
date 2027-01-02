@@ -41,7 +41,7 @@ interface InspectorProps {
   onTab: (tab: InspectorTab) => void;
   catalog: CatalogData | null;
   media: MediaLibrary | null;
-  job: 'voice' | 'translate' | null;
+  job: 'voice' | 'translate' | 'import' | null;
   mockVoice: boolean;
   pronunciation: Array<{ from: string; to: string }>;
   // Changes with the same tag that follow closely become one undo step.

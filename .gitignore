@@ -18,6 +18,7 @@ ttsmodel/
 config/tts.local.json
 config/translate.local.json
 media/external/
+media/backgrounds/
 
 # Unity temp / generated files
 native-engine/unity/CreatorPlayer/Temp/

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Square } from 'lucide-react';
 
 export interface Job {
-  kind: 'voice' | 'translate';
+  kind: 'voice' | 'translate' | 'import';
   done: number;
   total: number;
   // How many lines the running request covers.
@@ -10,6 +10,12 @@ export interface Job {
   detail: string;
   startedAt: number;
 }
+
+const LABELS: Record<Job['kind'], [title: string, unit: string]> = {
+  voice: ['正在配音', '句'],
+  translate: ['正在翻译', '句'],
+  import: ['正在导入背景', '张'],
+};
 
 export const JobProgress: React.FC<{ job: Job; onStop: () => void }> = ({ job, onStop }) => {
   const [now, setNow] = useState(job.startedAt);
@@ -23,9 +29,9 @@ export const JobProgress: React.FC<{ job: Job; onStop: () => void }> = ({ job, o
   return (
     <div className="job" role="status">
       <div className="job-row">
-        <b>{job.kind === 'voice' ? '正在配音' : '正在翻译'}</b>
+        <b>{LABELS[job.kind][0]}</b>
         <span className="job-detail">{job.detail}</span>
-        <span>{job.done}/{job.total} 句 · {seconds} 秒</span>
+        <span>{job.done}/{job.total} {LABELS[job.kind][1]} · {seconds} 秒</span>
         <button className="text-button" onClick={onStop} title="停下来，已完成的会保留"><Square size={10} /> 停止</button>
       </div>
       <div className="progress-bar" role="progressbar" aria-valuemin={0} aria-valuemax={job.total} aria-valuenow={job.done}>

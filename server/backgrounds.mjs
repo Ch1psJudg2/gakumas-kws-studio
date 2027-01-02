@@ -80,8 +80,7 @@ export function createThumbnails({ dir, ensureCached, getFfmpegPath }) {
   const pending = new Map();
   const limit = createLimiter(3);
 
-  async function make(id, file) {
-    const source = (await ensureCached(`${PICTURES}${id}.png`)).file;
+  async function make(id, file, source) {
     const ffmpeg = await getFfmpegPath();
     if (!ffmpeg) return source;
     await fsp.mkdir(dir, { recursive: true });
@@ -96,12 +95,25 @@ export function createThumbnails({ dir, ensureCached, getFfmpegPath }) {
     }
   }
 
-  /** Path of the preview of a picture, or of the picture itself without ffmpeg. */
-  return async function thumbnail(id) {
-    if (!/^env_2d_[a-z0-9_-]+$/.test(id)) throw Object.assign(new Error('没有这张背景'), { status: 404 });
+  async function preview(id, getSource) {
     const file = path.join(dir, `${id}.jpg`);
     if (fs.existsSync(file)) return file;
-    if (!pending.has(id)) pending.set(id, limit(() => make(id, file)).finally(() => pending.delete(id)));
+    if (!pending.has(id)) pending.set(id, limit(async () => make(id, file, await getSource())).finally(() => pending.delete(id)));
     return pending.get(id);
+  }
+
+  /** Path of the preview of a built-in picture, or of the picture itself without ffmpeg. */
+  async function thumbnail(id) {
+    if (!/^env_2d_[a-z0-9_-]+$/.test(id)) throw Object.assign(new Error('没有这张背景'), { status: 404 });
+    return preview(id, async () => (await ensureCached(`${PICTURES}${id}.png`)).file);
+  }
+
+  /** The same for a picture of the user. A changed file gets a new preview. */
+  thumbnail.ofFile = async file => {
+    const { size, mtimeMs } = await fsp.stat(file);
+    const key = crypto.createHash('sha1').update(`${file}|${size}|${mtimeMs}`).digest('hex').slice(0, 20);
+    return preview(`own-${key}`, async () => file);
   };
+
+  return thumbnail;
 }

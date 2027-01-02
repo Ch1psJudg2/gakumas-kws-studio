@@ -63,6 +63,13 @@ export const api = {
     if (!res.ok) throw new Error(data.error || `导入失败 HTTP ${res.status}`);
     return data as MediaAsset;
   },
+  importBackground: async (file: File, folder: string) => {
+    const query = new URLSearchParams({ name: file.name, folder });
+    const res = await fetch(`/api/media/backgrounds/import?${query}`, { method: 'POST', body: file });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `导入失败 HTTP ${res.status}`);
+    return data as MediaAsset & { known: boolean };
+  },
   deleteMedia: (url: string) => jsonFetch<{ deleted: string }>(url, { method: 'DELETE' }),
 
   listProjects: () => jsonFetch<{ projects: ProjectSummary[] }>('/api/projects'),

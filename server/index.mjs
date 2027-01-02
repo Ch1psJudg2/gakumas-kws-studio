@@ -2,7 +2,6 @@
 // Serves: R2 Disk Cache, Project Store, Irodori-TTS Adapter, Media Library,
 // DMM Read-Only Scanner, FFmpeg 1080p MP4 Export, and Static Studio Frontend.
 
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -14,6 +13,7 @@ import { createDmmScanner } from './dmm-scanner.mjs';
 import { createExportService, resolveFfmpegPath } from './export-service.mjs';
 import { compileScriptToProject, createProjectStore, reflowProject, validateProject } from './project-store.mjs';
 import { createThumbnails } from './backgrounds.mjs';
+import { importFile } from './media-import.mjs';
 import { createR2CacheMirror } from './r2-cache.mjs';
 import { mediaKind } from '../shared/clips.mjs';
 import { createTranslateService } from './translate-service.mjs';
@@ -240,6 +240,12 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/catalog' && req.method === 'GET') {
       return sendJson(res, 200, projectStore.getServerCatalog());
     }
+    if (p === '/api/backgrounds/thumb' && req.method === 'GET') {
+      const src = String(url.searchParams.get('src') || '');
+      const file = /^\/media\/(external|backgrounds)\//.test(src) && mediaKind(src) === 'image' ? safeSubPath(dirs.mediaDir, src.slice('/media/'.length)) : '';
+      if (file && fs.existsSync(file) && await serveStaticFile(req, res, await backgroundThumbnail.ofFile(file))) return;
+      return sendJson(res, 404, { error: '没有这张背景' });
+    }
     const thumbMatch = p.match(/^\/api\/backgrounds\/thumb\/([^/]+)\.jpg$/);
     if (thumbMatch && req.method === 'GET') {
       if (await serveStaticFile(req, res, await backgroundThumbnail(thumbMatch[1]))) return;
@@ -425,37 +431,28 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // Files dropped into the editor: written straight to disk, videos can be large
-    if (p === '/api/media/external/import' && req.method === 'POST') {
-      const wanted = path.basename(url.searchParams.get('name') || '').replace(/[\\/:*?"<>|]/g, '_');
-      if (!mediaKind(wanted)) return sendJson(res, 400, { error: `不支持的文件类型：${wanted}` });
-      const dir = path.join(dirs.mediaDir, 'external');
-      await fsp.mkdir(dir, { recursive: true });
-      const tmp = path.join(dir, `.${crypto.randomUUID()}.tmp`);
-      try {
-        await pipeline(req, fs.createWriteStream(tmp));
-        const { size } = await fsp.stat(tmp);
-        if (!size) return sendJson(res, 400, { error: `文件是空的：${wanted}` });
-        const { name: stem, ext } = path.parse(wanted);
-        let name = wanted;
-        // The same file again is the same asset; another one of that name gets a number.
-        for (let n = 2; ; n += 1) {
-          const existing = await fsp.stat(path.join(dir, name)).catch(() => null);
-          if (!existing || existing.size === size) break;
-          name = `${stem} (${n})${ext}`;
-        }
-        await fsp.rename(tmp, path.join(dir, name));
-        return sendJson(res, 200, { name, kind: mediaKind(name), url: `/media/external/${encodeURIComponent(name)}` });
-      } finally {
-        await fsp.rm(tmp, { force: true });
-      }
+    // Files chosen in or dropped into the editor: written straight to disk, videos can be large
+    const importMatch = p.match(/^\/api\/media\/(external|backgrounds)\/import$/);
+    if (importMatch && req.method === 'POST') {
+      const group = importMatch[1];
+      const { path: rel, ...asset } = await importFile({
+        stream: req,
+        dir: path.join(dirs.mediaDir, group),
+        name: url.searchParams.get('name'),
+        ...(group === 'backgrounds' ? { folder: url.searchParams.get('folder') || '', kinds: ['image'] } : {}),
+      });
+      return sendJson(res, 200, { ...asset, url: `/media/${group}/${rel}` });
     }
-    if (p.startsWith('/media/external/') && req.method === 'DELETE') {
-      const file = safeSubPath(path.join(dirs.mediaDir, 'external'), p.slice('/media/external/'.length));
+    const ownMatch = p.match(/^\/media\/(external|backgrounds)\//);
+    if (ownMatch && req.method === 'DELETE') {
+      const base = path.join(dirs.mediaDir, ownMatch[1]);
+      const file = safeSubPath(base, p.slice(ownMatch[0].length));
       if (!file) return sendJson(res, 400, { error: '文件名无效' });
       const users = await projectStore.projectsUsing(p);
-      if (users.length) return sendJson(res, 409, { error: `还在工程“${users[0]}”里使用，请先从时间轴移除并保存` });
+      if (users.length) return sendJson(res, 409, { error: `还在工程“${users[0]}”里使用，请先在那里换掉并保存` });
       await fsp.rm(file, { force: true });
+      // Removes the category with its last picture; a folder that is not empty stays.
+      if (path.dirname(file) !== base) await fsp.rmdir(path.dirname(file)).catch(() => {});
       return sendJson(res, 200, { deleted: p });
     }
 
