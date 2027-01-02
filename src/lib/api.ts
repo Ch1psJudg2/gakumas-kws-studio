@@ -162,15 +162,15 @@ export const api = {
 
   exportCapabilities: () =>
     jsonFetch<{ found: boolean; path: string; version: string; nvenc: boolean }>('/api/export/capabilities'),
-  exportStart: (payload: { projectId: string; project: KwsProject; fps: number; width: number; height: number; encoder?: string; imageFormat?: 'mjpeg' | 'png' }) =>
+  exportStart: (payload: { projectId: string; project: KwsProject; fps: number; width: number; height: number; encoder?: string; quality?: string; imageFormat?: 'mjpeg' | 'png' | 'h264' }) =>
     jsonFetch<{ sessionId: string; encoder: string }>('/api/export/start', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  exportFrame: async (sessionId: string, blob: Blob) => {
-    const res = await fetch(`/api/export/${encodeURIComponent(sessionId)}/frame`, {
+  exportFrame: async (sessionId: string, blob: Blob, frames = 1) => {
+    const res = await fetch(`/api/export/${encodeURIComponent(sessionId)}/frame?frames=${frames}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'image/jpeg' },
+      headers: { 'Content-Type': 'application/octet-stream' },
       body: blob,
     });
     if (!res.ok) {

@@ -61,7 +61,7 @@ interface InspectorProps {
   onUploadMedia: (group: 'backgrounds' | 'props' | 'bgm' | 'sfx', file: File) => Promise<string | null>;
   onCaptureCamera: () => void;
   onResetCamera: () => void;
-  onOpenLibrary: (kind: 'body' | 'face' | 'sticker') => void;
+  onOpenLibrary: (kind: 'body' | 'face' | 'sticker' | 'background') => void;
 }
 
 const Field: React.FC<{ label: string; value?: string; children: React.ReactNode }> = ({ label, value, children }) => (
@@ -440,10 +440,14 @@ const InspectorBase: React.FC<InspectorProps> = ({
                   {is3d && scene && !(catalog?.scenes || []).some(s => s.id === scene) && <option value={scene}>{scene}</option>}
                   {is3d
                     ? (catalog?.scenes || []).filter(s => s.kind === '3d').map(s => <option key={s.id} value={s.id}>{s.name}</option>)
-                    : [...(media?.backgrounds || []), ...(media?.external || []).filter(a => a.kind !== 'audio')]
-                      .map(bg => <option key={bg.url} value={bg.url}>{mediaKind(bg.name) === 'video' ? '▶ ' : ''}{bg.name}</option>)}
+                    : [
+                      ...[...(media?.backgrounds || []), ...(media?.external || []).filter(a => a.kind !== 'audio')]
+                        .map(bg => <option key={bg.url} value={bg.url}>{mediaKind(bg.name) === 'video' ? '▶ ' : ''}{bg.name}</option>),
+                      ...(catalog?.pictures || []).map(p => <option key={p.url} value={p.url}>{p.name}</option>),
+                    ]}
                 </select>
               </Field>
+              <button className="text-button" onClick={() => onOpenLibrary('background')}>在左侧看图选择</button>
             </Section>
 
             <Section title="滤镜">

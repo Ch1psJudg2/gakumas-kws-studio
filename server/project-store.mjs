@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { layClips, mediaKind } from '../shared/clips.mjs';
+import { listPictures, listScenes } from './backgrounds.mjs';
 
 export const DEFAULT_PAUSE_AFTER_SEC = 0.35;
 
@@ -625,20 +626,8 @@ export function createProjectStore({ projectsDir, engineDir, configDir, mediaDir
       };
     });
 
-    const scenes = (library.scenes || []).map(s => {
-      const rawId = String(s.id || '');
-      const canonicalId = rawId.startsWith('env_')
-        ? rawId
-        : rawId.startsWith('home-') || rawId.startsWith('adv-') || rawId.startsWith('lesson-')
-          ? `env_3d_${rawId.replace('-', '_')}`
-          : rawId;
-      return {
-        id: canonicalId,
-        shortId: rawId,
-        name: s.name || rawId,
-        kind: canonicalId.includes('2d') ? '2d' : '3d',
-      };
-    });
+    const scenes = listScenes(engineDir, library);
+    const pictures = listPictures(engineDir);
 
     const stickersDir = path.join(engineDir, 'assets', 'Stickers');
     const stickers = fs.existsSync(stickersDir)
@@ -743,6 +732,7 @@ export function createProjectStore({ projectsDir, engineDir, configDir, mediaDir
       characters,
       idols: enrichedIdols,
       scenes,
+      pictures,
       cues,
       faces,
       bodyMotions,

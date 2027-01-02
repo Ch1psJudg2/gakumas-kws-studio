@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Gakumas KWS 3D Stage Host</title>
   <style>
+    /* Must be that of the editor. With another one the browser puts an opaque white
+       sheet behind this page, and the 2D background under it cannot be seen. */
+    :root { color-scheme: dark; }
     html, body {
       margin: 0;
       padding: 0;
@@ -56,6 +59,6 @@
     <div id="kwsBeatStatus"></div>
     <div id="kwsBeatDiagnostics"></div>
   </div>
-  <script type="module" src="./stage-bridge.js?v=20270102-noon-haze"></script>
+  <script type="module" src="./stage-bridge.js?v=20270102-polish-v4"></script>
 </body>
 </html>

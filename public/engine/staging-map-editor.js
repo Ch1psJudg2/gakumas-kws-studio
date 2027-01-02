@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createActorPoseGizmo } from './beat-actor-gizmo.js?v=20261103-actor-gizmo-v1';
-import { BEAT_SCENE_ASSETS } from './beat-scene-assets.js?v=20261027-scene-library-v1';
+import { BEAT_SCENE_ASSETS } from './beat-scene-assets.js?v=20270102-polish-v2';
 import { ACTOR_CLEARANCE, actorOverlaps, describeClearance, probeActorClearance } from './stage-clearance.js?v=20261208-map-editor-v1';
 import {
     buildMapPreset,

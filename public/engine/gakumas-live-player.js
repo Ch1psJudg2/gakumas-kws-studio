@@ -20,9 +20,9 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { ActorView } from './actor-view.js?v=20261112-stage-renderer-v1';
-import { BeatPlayerApp } from './beat-player.js?v=20261202-profile-bytes';
+import { BeatPlayerApp } from './beat-player.js?v=20270102-polish-v4';
 import { SCENE_IDOLS } from './scene-protocol.js?v=20261111-hkne-motions-v1';
-import { GakumasSceneStage } from './gakumas-scene.js?v=20261212-cloud-unlit-v1';
+import { GakumasSceneStage } from './gakumas-scene.js?v=20270102-polish-v2';
 import { LiveEquipmentRig } from './gakumas-live-equipment.js?v=20261212-lens-v1';
 import { LiveVolumeTimeline } from './gakumas-live-volumes.js?v=20261202-timed-volumes';
 import { mountLiveExport } from './gakumas-live-export.js';

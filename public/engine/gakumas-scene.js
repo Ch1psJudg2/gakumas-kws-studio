@@ -5,7 +5,7 @@ import { calibratedBeatLayout, defaultSceneLayoutId, withScenePlacementOverrides
 import { activityForScene, checkAnchorPlan, nearestSafePoint, pathIsClear, validateActivity } from './scene-activity.js?v=20261028-block-boxes-v1';
 import { createSceneEffects } from './gakumas-scene-effects.js?v=20261028-hot-spring-v1';
 
-import { RIVERBED_NOON, WATER_GLSL, loadRiverbedShaderData, waterUniforms, createRiverbedClouds } from './gakumas-scene-riverbed.js?v=20261112-single-renderer-v1';
+import { RIVERBED_NOON, WATER_GLSL, loadRiverbedShaderData, waterUniforms, createRiverbedClouds } from './gakumas-scene-riverbed.js?v=20270102-polish-v2';
 
 import { GRADE_GLSL, applyGradeUniforms, gradeUniforms } from './gakumas-color-grade.js?v=20261115-glow-grade-v1';
 

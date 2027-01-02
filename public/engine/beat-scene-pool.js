@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { GakumasSceneStage } from './gakumas-scene.js?v=20270102-noon-haze';
+import { GakumasSceneStage } from './gakumas-scene.js?v=20270102-polish-v2';
 import { GakumasPostPass } from './gakumas-post.js?v=20270102-noon-haze';
-import { isBeatScene, resolveBeatBackgroundAsset, sceneAssetUrl } from './beat-background-assets.js?v=20261108-chat-clock-v1';
+import { isBeatScene, resolveBeatBackgroundAsset, sceneAssetUrl } from './beat-background-assets.js?v=20270102-polish-v4';
 import { applyCameraFocal, applyCameraPose, SceneFreeLook } from './scene-free-look.js?v=20261103-camera-lens-v1';
 import { createFreeLookControls } from './scene-free-look-controls.js?v=20261102-beat-camera-pose-v1';
 import { collectSceneTextures, downscaleTextureSources } from './portrait-texture-budget.js?v=20270101-fast-gaze';

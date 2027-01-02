@@ -7,8 +7,8 @@
 // all come from evaluateTimeline(doc, time).
 
 import { applyCameraFocal, applyCameraPose, cameraPoseFromObject } from './scene-free-look.js?v=20261103-camera-lens-v1';
-import { isBeatScene, resolveBeatBackgroundAsset } from './beat-background-assets.js?v=20261108-chat-clock-v1';
-import { resolveBeatCue } from './beat-protocol.js?v=20261119-agitato';
+import { isBeatScene, resolveBeatBackgroundAsset } from './beat-background-assets.js?v=20270102-polish-v4';
+import { resolveBeatCue } from './beat-protocol.js?v=20270102-polish-v4';
 import { BEAT_SPEAKER_NAMES } from './beat-player-core.js?v=20261112-custom-bg-transition-v1';
 import { SCENE_IDOLS } from './scene-protocol.js?v=20261111-hkne-motions-v1';
 import { evaluateTimeline, timelinePreloadScript } from './timeline-model.js?v=20261114-timeline-v3';

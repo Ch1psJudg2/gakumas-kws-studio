@@ -405,5 +405,251 @@ export const BEAT_SCENE_ASSETS = Object.freeze([
     "time": "noon",
     "path": "scenes/env_3d_adv_visualroom-00-00-noon/scene.json",
     "defaultLayout": "generic-medium"
+  },
+  // Scenes that only have an overview: the actor is framed by beat-shot-framing.js.
+  {
+    "name": "env_3d_adv_schoolroom-00-02-noon",
+    "family": "env_3d_adv_schoolroom-00-02",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_schoolroom-00-02-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_visualroom-00-02-noon",
+    "family": "env_3d_adv_visualroom-00-02",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_visualroom-00-02-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_dress_dressroom-00-00-noon",
+    "family": "env_3d_dress_dressroom-00-00",
+    "time": "noon",
+    "path": "scenes/env_3d_dress_dressroom-00-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_home_classroom-01-00-evening",
+    "family": "env_3d_home_classroom-01-00",
+    "time": "evening",
+    "path": "scenes/env_3d_home_classroom-01-00-evening/scene.json",
+    "defaultLayout": "home-commu"
+  },
+  {
+    "name": "env_3d_home_classroom-01-00-morning",
+    "family": "env_3d_home_classroom-01-00",
+    "time": "morning",
+    "path": "scenes/env_3d_home_classroom-01-00-morning/scene.json",
+    "defaultLayout": "home-commu"
+  },
+  {
+    "name": "env_3d_home_classroom-01-00-night",
+    "family": "env_3d_home_classroom-01-00",
+    "time": "night",
+    "path": "scenes/env_3d_home_classroom-01-00-night/scene.json",
+    "defaultLayout": "home-commu"
+  },
+  {
+    "name": "env_3d_home_classroom-01-00-noon",
+    "family": "env_3d_home_classroom-01-00",
+    "time": "noon",
+    "path": "scenes/env_3d_home_classroom-01-00-noon/scene.json",
+    "defaultLayout": "home-commu"
+  },
+  {
+    "name": "env_3d_lesson_visualroom-00-00-noon",
+    "family": "env_3d_lesson_visualroom-00-00",
+    "time": "noon",
+    "path": "scenes/env_3d_lesson_visualroom-00-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_live_courtyard-00-00-evening",
+    "family": "env_3d_live_courtyard-00-00",
+    "time": "evening",
+    "path": "scenes/env_3d_live_courtyard-00-00-evening/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_live_schoolgarden-00-00-noon",
+    "family": "env_3d_live_schoolgarden-00-00",
+    "time": "noon",
+    "path": "scenes/env_3d_live_schoolgarden-00-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_prod_classroom-00-00-noon",
+    "family": "env_3d_prod_classroom-00-00",
+    "time": "noon",
+    "path": "scenes/env_3d_prod_classroom-00-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_prod_classroom-00-02-noon",
+    "family": "env_3d_prod_classroom-00-02",
+    "time": "noon",
+    "path": "scenes/env_3d_prod_classroom-00-02-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_prod_classroom-00-03-noon",
+    "family": "env_3d_prod_classroom-00-03",
+    "time": "noon",
+    "path": "scenes/env_3d_prod_classroom-00-03-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_prod_courtyard-01-00-noon",
+    "family": "env_3d_prod_courtyard-01-00",
+    "time": "noon",
+    "path": "scenes/env_3d_prod_courtyard-01-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_prod_schoolgarden-01-01-noon",
+    "family": "env_3d_prod_schoolgarden-01-01",
+    "time": "noon",
+    "path": "scenes/env_3d_prod_schoolgarden-01-01-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_ceremony-00-01-noon",
+    "family": "env_3d_adv_ceremony-00-01",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_ceremony-00-01-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_dormitory-00-02-noon",
+    "family": "env_3d_adv_dormitory-00-02",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_dormitory-00-02-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_dormitory-00-01-night",
+    "family": "env_3d_adv_dormitory-00-01",
+    "time": "night",
+    "path": "scenes/env_3d_adv_dormitory-00-01-night/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_dressroom-00-00-noon",
+    "family": "env_3d_adv_dressroom-00-00",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_dressroom-00-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_ground-00-00-noon",
+    "family": "env_3d_adv_ground-00-00",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_ground-00-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_hallway-01-00-noon",
+    "family": "env_3d_adv_hallway-01-00",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_hallway-01-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_hifstage-01-00-noon",
+    "family": "env_3d_adv_hifstage-01-00",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_hifstage-01-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_offstage-01-00-noon",
+    "family": "env_3d_adv_offstage-01-00",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_offstage-01-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_rooftop-00-01-noon",
+    "family": "env_3d_adv_rooftop-00-01",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_rooftop-00-01-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_schoolgarden-00-02-noon",
+    "family": "env_3d_adv_schoolgarden-00-02",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_schoolgarden-00-02-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_adv_studio-00-00-noon",
+    "family": "env_3d_adv_studio-00-00",
+    "time": "noon",
+    "path": "scenes/env_3d_adv_studio-00-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_live_amao001-00-noon",
+    "family": "env_3d_live_amao001-00",
+    "time": "noon",
+    "path": "scenes/env_3d_live_amao001-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_live_hmsz004-00-noon",
+    "family": "env_3d_live_hmsz004-00",
+    "time": "noon",
+    "path": "scenes/env_3d_live_hmsz004-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_live_courtyard-00-00-noon",
+    "family": "env_3d_live_courtyard-00-00",
+    "time": "noon",
+    "path": "scenes/env_3d_live_courtyard-00-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_live_hume001-00-noon",
+    "family": "env_3d_live_hume001-00",
+    "time": "noon",
+    "path": "scenes/env_3d_live_hume001-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_live_hume004-00-noon",
+    "family": "env_3d_live_hume004-00",
+    "time": "noon",
+    "path": "scenes/env_3d_live_hume004-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_live_jsna001-00-noon",
+    "family": "env_3d_live_jsna001-00",
+    "time": "noon",
+    "path": "scenes/env_3d_live_jsna001-00-noon/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_live_unit001-00-night",
+    "family": "env_3d_live_unit001-00",
+    "time": "night",
+    "path": "scenes/env_3d_live_unit001-00-night/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_live_unit002-00-night",
+    "family": "env_3d_live_unit002-00",
+    "time": "night",
+    "path": "scenes/env_3d_live_unit002-00-night/scene.json",
+    "defaultLayout": "overview"
+  },
+  {
+    "name": "env_3d_prod_audition-00-00-noon",
+    "family": "env_3d_prod_audition-00-00",
+    "time": "noon",
+    "path": "scenes/env_3d_prod_audition-00-00-noon/scene.json",
+    "defaultLayout": "overview"
   }
 ]);

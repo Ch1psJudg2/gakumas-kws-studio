@@ -47,7 +47,7 @@ import { configureGlbAnimationTarget, detectLivePortraitFormat } from './live-po
 import { bindGlbMorphTracks } from './glb-morph-tracks.js?v=20260929-face-primitives-v1';
 import { SecondaryMotion, applyHairRestRotationRebase, rebaseHairAnimationTracks, refreshRestInverseBinds } from './gakumas-secondary-motion.js?v=20270102-physics-continuity';
 import { SecondaryMotionProxy, physicsLead, physicsWorkerSupported } from './secondary-motion-proxy.js?v=20270102-physics-continuity';
-import { FacialEffectsStage } from './facial-effects-stage.js?v=20270102-editor-polish';
+import { FacialEffectsStage } from './facial-effects-stage.js?v=20270102-polish-v3';
 import { loadResourceLibrary } from './asset-runtime.js?v=20270102-editor-polish';
 import { hashModelBytes, readSecondaryMotionProfile, secondaryMotionProfileForModel, verifiedModelHash } from './secondary-motion-profile.js?v=20261119-agitato';
 import {

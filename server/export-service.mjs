@@ -10,11 +10,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { layClips } from '../shared/clips.mjs';
+import { exportQuality } from '../shared/export-quality.mjs';
 import { TRANSITION_SOUND, transitionSounds } from '../shared/transition.mjs';
 
 const execFileAsync = promisify(execFile);
 // Inputs of one ffmpeg call. More are mixed in several passes.
 const MIX_INPUTS = 40;
+const ABANDONED_MS = 120000;
 const STUDIO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The ffmpeg filters that cut, level and place one sound. */
@@ -109,6 +111,36 @@ export async function probeNvenc(ffmpegPath) {
   }
 }
 
+/**
+ * The ffmpeg arguments that turn what the page sends into the silent video. H.264 is
+ * only put into a file; pictures are encoded here.
+ */
+export function videoArgs({ source, fps, width, height, nvenc, quality, output }) {
+  const { cq, crf } = exportQuality(quality);
+  const tags = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709'];
+  if (source === 'h264') {
+    return ['-y', '-f', 'h264', '-framerate', String(fps), '-i', 'pipe:0', '-c:v', 'copy',
+      '-bsf:v', 'h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1',
+      '-video_track_timescale', String(fps * 256), '-movflags', '+faststart', output];
+  }
+  // Colours of a JPEG use another matrix and range than those of an HD video.
+  const from = source === 'png' ? '' : ':in_range=full:in_color_matrix=bt601';
+  return [
+    '-y',
+    '-f', 'image2pipe',
+    '-vcodec', source === 'png' ? 'png' : 'mjpeg',
+    '-framerate', String(fps),
+    '-i', 'pipe:0',
+    '-vf', `scale=${width}:${height}:flags=lanczos${from}:out_range=tv:out_color_matrix=bt709,format=yuv420p`,
+    ...(nvenc
+      ? ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', String(cq), '-b:v', '0', '-bf', '3', '-spatial-aq', '1', '-rc-lookahead', '20']
+      : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(crf)]),
+    ...tags,
+    '-movflags', '+faststart',
+    output,
+  ];
+}
+
 export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsConfig }) {
   fs.mkdirSync(exportsDir, { recursive: true });
   const sessions = new Map();
@@ -120,10 +152,15 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
     return { ...info, nvenc };
   }
 
-  async function startSession({ projectId, project, fps = 30, width = 1920, height = 1080, encoder = 'auto', imageFormat = 'mjpeg' }) {
+  async function startSession({ projectId, project, fps = 30, width = 1920, height = 1080, encoder = 'auto', imageFormat = 'mjpeg', quality = 'standard' }) {
     const cap = await getCapabilities();
     if (!cap.found) {
       throw new Error('未检测到 ffmpeg。请确认 ffmpeg 已安装并在系统 PATH 中（或在「设置」里填写 ffmpeg.exe 路径）。');
+    }
+
+    // A page that was closed while it exported never says so.
+    for (const old of [...sessions.values()]) {
+      if (!old.finishing && Date.now() - old.lastFrameAt > ABANDONED_MS) await cancelSession(old.id);
     }
 
     const id = crypto.randomUUID();
@@ -132,21 +169,7 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
     const rawVideoPath = path.join(tmpDir, 'video-only.mp4');
 
     const useNvenc = encoder === 'nvenc' || (encoder === 'auto' && cap.nvenc);
-    const vCodecArgs = useNvenc
-      ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '19', '-pix_fmt', 'yuv420p']
-      : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p'];
-
-    const args = [
-      '-y',
-      '-f', 'image2pipe',
-      '-vcodec', imageFormat === 'png' ? 'png' : 'mjpeg',
-      '-framerate', String(fps),
-      '-i', 'pipe:0',
-      '-vf', `scale=${width}:${height}:flags=lanczos`,
-      ...vCodecArgs,
-      '-movflags', '+faststart',
-      rawVideoPath,
-    ];
+    const args = videoArgs({ source: imageFormat, fps, width, height, nvenc: useNvenc, quality, output: rawVideoPath });
 
     const proc = spawn(cap.path, args, { stdio: ['pipe', 'ignore', 'pipe'] });
     const stderrChunks = [];
@@ -162,6 +185,9 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
         else reject(new Error(`FFmpeg 视频编码退出码 ${code}: ${stderrChunks.join('').slice(-400)}`));
       });
     });
+    // Both are reported by the next frame or by the end of the export.
+    exitPromise.catch(() => {});
+    proc.stdin.on('error', () => {});
 
     const session = {
       id,
@@ -170,7 +196,7 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
       fps,
       width,
       height,
-      encoder: useNvenc ? 'h264_nvenc' : 'libx264',
+      encoder: imageFormat === 'h264' ? 'webcodecs' : useNvenc ? 'h264_nvenc' : 'libx264',
       ffmpegPath: cap.path,
       tmpDir,
       rawVideoPath,
@@ -179,18 +205,25 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
       framesWritten: 0,
       aborted: false,
       startedAt: Date.now(),
+      lastFrameAt: Date.now(),
+      finishing: false,
     };
     sessions.set(id, session);
     return { sessionId: id, encoder: session.encoder };
   }
 
-  async function writeFrame(sessionId, jpegBuffer) {
+  /** Takes the next piece of the video: one picture, or some frames of H.264. */
+  async function writeFrame(sessionId, data, frames = 1) {
     const session = sessions.get(sessionId);
     if (!session || session.aborted) throw new Error('导出会话不存在或已取消');
-    const ok = session.proc.stdin.write(jpegBuffer);
-    session.framesWritten += 1;
+    const ok = session.proc.stdin.write(data);
+    session.framesWritten += frames;
+    session.lastFrameAt = Date.now();
     if (!ok) {
-      await new Promise(resolve => session.proc.stdin.once('drain', resolve));
+      await Promise.race([
+        new Promise(resolve => session.proc.stdin.once('drain', resolve)),
+        session.exitPromise.then(() => { throw new Error('FFmpeg 提前结束了'); }),
+      ]);
     }
     return { framesWritten: session.framesWritten };
   }
@@ -216,6 +249,7 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
   async function finishSession(sessionId) {
     const session = sessions.get(sessionId);
     if (!session) throw new Error('导出会话不存在');
+    session.finishing = true;
 
     try {
       session.proc.stdin.end();

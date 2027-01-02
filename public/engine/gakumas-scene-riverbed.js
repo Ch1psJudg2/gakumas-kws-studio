@@ -81,8 +81,8 @@ void gkWaterSurface(inout vec3 base, inout vec3 n, vec3 v,
 export async function loadRiverbedShaderData(sceneId, resources, isCurrent) {
     if (sceneId !== RIVERBED_NOON) return null;
     const response = resources ? await resources.fetch(DATA_URL.href) : await fetch(DATA_URL);
-    if (!response.ok) throw new Error(`河岸 Shader 清单读取失败（${response.status}）`);
-    const data = await response.json();
+    const data = response.ok ? await response.json().catch(() => null) : null;
+    if (!data) return null;
     const manager = resources?.manager(THREE);
     const loader = new THREE.TextureLoader(manager);
     const textures = [];
@@ -124,7 +124,13 @@ export async function loadRiverbedShaderData(sceneId, resources, isCurrent) {
         if (!isCurrent()) { dispose(); return null; }
         const maps = Object.fromEntries(results.map(result => result.value));
         return { data, maps, clouds, dispose };
-    } catch (error) { dispose(); throw error; }
+    } catch (error) {
+        // These maps only refine the water and the clouds. Without them the place is
+        // drawn like every other one instead of not at all.
+        dispose();
+        console.warn('[GakumasScene] riverbed details are missing:', error?.message || error);
+        return null;
+    }
 }
 
 export function waterUniforms(assets, linearColor) {

@@ -1,12 +1,12 @@
 import { createExportedBeatVoiceCache } from './beat-local-jobs.js';
-import { createSceneDirector } from './live-portrait.js?v=20261212-lipsync-overopen-fix-v1';
+import { createSceneDirector } from './live-portrait.js?v=20270102-polish-v3';
 import { resolveSharedStageMode } from './stage-mode.js?v=20261112-single-renderer-v1';
 import { performanceRecommendations } from './performance-monitor-core.js?v=20261030-perf-diagnostic-v2';
 import { sceneIdolId } from './scene-protocol.js?v=20261111-hkne-motions-v1';
-import { buildStageSlides, cameraWalkOffset, parseBeatScript, resolveActorPoses, resolveBeatCue } from './beat-protocol.js?v=20261220-beat-shots-v1';
+import { buildStageSlides, cameraWalkOffset, parseBeatScript, resolveActorPoses, resolveBeatCue } from './beat-protocol.js?v=20270102-polish-v4';
 import { applyActorPose, applyCameraPose } from './scene-free-look.js?v=20261103-camera-lens-v1';
-import { BeatScenePool } from './beat-scene-pool.js?v=20261202-bg-return-v1';
-import { isBeatScene } from './beat-background-assets.js?v=20261108-chat-clock-v1';
+import { BeatScenePool } from './beat-scene-pool.js?v=20270102-polish-v4';
+import { isBeatScene } from './beat-background-assets.js?v=20270102-polish-v4';
 import { beatSpeakerStyle } from './beat-speaker-theme.js?v=20261007-speaker-colors-v1';
 import { BEAT_KEEP_CUE } from './beat-cues.js?v=20261212-seated-posture-v1';
 import { computeActorPosturesBeforeBeat } from './seated-posture.js?v=20261212-seated-posture-v1';
@@ -19,7 +19,7 @@ import { loadResourceLibrary, ResourceSession } from './asset-runtime.js?v=20261
 import { buildDialogueAssetPlan } from './dialogue-asset-plan.js?v=20261212-seated-posture-v1';
 import { createResourceLoading } from './resource-loading.js?v=20261202-profile-bytes';
 import { ResourceBarrier } from './resource-barrier.js';
-import { buildChatPrompt, createChatBridge, normalizeChatReply } from './beat-chat.js?v=20261212-seated-posture-v1';
+import { buildChatPrompt, createChatBridge, normalizeChatReply } from './beat-chat.js?v=20270102-polish-v4';
 import { BeatStagingV2 } from './beat-staging-v2.js?v=20261220-beat-shots-v1';
 import { estimateTypewriterDuration, isProducerSpeaker, typewriterDelayMs, TYPEWRITER_DEFAULTS } from './dialogue-reveal.js?v=producer-voice-v1';
 import { listCustomBackgrounds, loadCustomBackgroundImage } from './custom-background.js?v=20261112-custom-background-v3';

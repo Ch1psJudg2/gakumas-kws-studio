@@ -30,6 +30,7 @@ import { DEFAULT_TEXT_Y, clipAtPoint, composeStudioFrame, findBeatAtTime } from 
 import { bgmSpans, formatTimecode, localReflow } from './lib/timeline';
 import { UnityStageClient } from './lib/unity-stage-bridge';
 import { AssetBrowser, type AssetKind } from './components/AssetBrowser';
+import { BackgroundPanel } from './components/BackgroundPanel';
 import { BeatList } from './components/BeatList';
 import { ClipInspector } from './components/ClipInspector';
 import { flushDrafts } from './components/DraftField';
@@ -55,9 +56,10 @@ import type {
   TtsConfig,
 } from './types/project';
 
-type LibraryTab = 'beats' | 'media' | AssetKind;
+type LibraryTab = 'beats' | 'media' | 'background' | AssetKind;
 const LIBRARY_TABS: Array<{ id: LibraryTab; label: string }> = [
   { id: 'beats', label: '分镜' },
+  { id: 'background', label: '背景' },
   { id: 'body', label: '动作' },
   { id: 'face', label: '表情' },
   { id: 'sticker', label: '贴纸' },
@@ -771,6 +773,15 @@ export default function App() {
     showToast('暗角强度已统一');
   }, [commitProject, showToast]);
 
+  const handleShareBackground = useCallback(() => {
+    flushDrafts();
+    const beats = projectRef.current?.beats || [];
+    const background = (beats.find(b => b.id === selectedRef.current) || beats[0])?.background;
+    if (!background?.value) return;
+    commitProject(p => ({ ...p, beats: p.beats.map(b => ({ ...b, background: { ...b.background, type: background.type, value: background.value } })) }));
+    showToast('全部句子已换成当前背景，可以撤销');
+  }, [commitProject, showToast]);
+
   const travel = useCallback((from: React.RefObject<KwsProject[]>, to: React.RefObject<KwsProject[]>) => {
     flushDrafts();
     const current = projectRef.current;
@@ -1156,6 +1167,11 @@ export default function App() {
     }
   }, [showToast]);
 
+  const handleUploadBackground = useCallback(async (file: File) => {
+    const url = await handleUploadMedia('backgrounds', file);
+    if (url) changeBeat(selectedRef.current, b => ({ ...b, background: { ...b.background, type: '2d', value: url } }));
+  }, [changeBeat, handleUploadMedia]);
+
   // Puts assets on the timeline, one after the other.
   const addAssets = useCallback(async (assets: MediaAsset[], timeSec: number, point?: { x: number; y: number }) => {
     const beats = projectRef.current?.beats;
@@ -1206,6 +1222,10 @@ export default function App() {
   const handleAssetBackground = useCallback((asset: MediaAsset) => {
     changeBeat(selectedRef.current, b => ({ ...b, background: { ...b.background, type: '2d', value: asset.url } }));
     showToast('已设为当前句的背景');
+  }, [changeBeat, showToast]);
+  const handleApplyBackground = useCallback((type: '2d' | '3d', value: string, name: string) => {
+    changeBeat(selectedRef.current, b => ({ ...b, background: { ...b.background, type, value } }));
+    showToast(`当前句的背景：${name}`);
   }, [changeBeat, showToast]);
   const handleDeleteAsset = useCallback(async (asset: MediaAsset) => {
     if (JSON.stringify(projectRef.current).includes(JSON.stringify(asset.url))) {
@@ -1410,6 +1430,15 @@ export default function App() {
               onDelete={handleDeleteBeat}
               onMove={handleMoveBeat}
               onOpenScriptImport={openScript}
+            />
+          ) : libraryTab === 'background' ? (
+            <BackgroundPanel
+              catalog={catalog}
+              media={media}
+              current={selectedBeat?.background}
+              onApply={handleApplyBackground}
+              onApplyToAll={handleShareBackground}
+              onUpload={handleUploadBackground}
             />
           ) : libraryTab === 'media' ? (
             <MediaPanel

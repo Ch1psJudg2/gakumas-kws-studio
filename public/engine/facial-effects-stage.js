@@ -1,6 +1,7 @@
 import * as THREE from './vendor/three/build/three.module.js';
 import { actorStencilState } from './gakumas-passes.js?v=20261212-eye-highlight-v1';
 import { STAR_EYE_IDOLS, STAR_EYE_RESOURCES } from './star-eye-resources.js?v=20261006-star-eyes-v1';
+import { COMPOSED_STAR_EYES, composeStarEyes } from './star-eye-compose.js?v=20270102-polish-v3';
 
 export const STAR_EYE_TEXTURES = Object.freeze(Object.fromEntries(
     Object.entries(STAR_EYE_RESOURCES).map(([id, resource]) => [id, resource.col]),
@@ -342,6 +343,7 @@ export class FacialEffectsStage {
         this.faceMeshes = [];
         this.state = normalizeFacialEffectState();
         this.starMaps = [];
+        this.composedMaps = [];
         this.starFrame = -1;
         this.loading = new Map();
     }
@@ -352,11 +354,11 @@ export class FacialEffectsStage {
     }
 
     hasStarEyes() {
-        return STAR_EYE_IDOLS.includes(this.idolId) && Boolean(STAR_EYE_TEXTURES[this.idolId]);
+        return Boolean(STAR_EYE_TEXTURES[this.idolId] || COMPOSED_STAR_EYES[this.idolId]);
     }
 
     starEyeResource() {
-        return STAR_EYE_RESOURCES[this.idolId] || null;
+        return STAR_EYE_RESOURCES[this.idolId] || COMPOSED_STAR_EYES[this.idolId] || null;
     }
 
     report(text) {
@@ -453,6 +455,7 @@ export class FacialEffectsStage {
                 material.userData.facialBaseMap ??= material.map || null;
                 material.userData.facialBaseRepeat ??= material.map?.repeat?.clone() || new THREE.Vector2(1, 1);
                 material.userData.facialBaseOffset ??= material.map?.offset?.clone() || new THREE.Vector2(0, 0);
+                if (!this.state.noHighlight) this.restoreKanaeNoHighlight(material);
                 if (this.state.starEyes) {
                     this.ensureStarMaterial(material);
                 } else if (material.userData.facialBaseMap) {
@@ -532,8 +535,7 @@ export class FacialEffectsStage {
 
     ensureStarMaterial(material) {
         const resource = this.starEyeResource();
-        const path = resource?.col;
-        if (!resource || !path) {
+        if (!resource) {
             if (!this.loading.has('__star-eyes-missing__')) {
                 this.loading.set('__star-eyes-missing__', Promise.resolve());
                 this.report(`当前角色没有可用的星星眼材质：${this.idolId || '未知角色'}`);
@@ -542,11 +544,19 @@ export class FacialEffectsStage {
         }
         const key = `star:${this.idolId}`;
         if (!this.loading.has(key)) {
-            this.loading.set(key, Promise.all([
+            const uniforms = material.userData.gakumasUniforms;
+            const composed = resource.col ? null : composeStarEyes(THREE, this.idolId, {
+                map: material.userData.facialBaseMap,
+                shade: uniforms?.gkShadeMap?.value,
+                def: uniforms?.gkDefMap?.value,
+            });
+            this.loading.set(key, (resource.col ? Promise.all([
                 this.texture(resource.col),
                 this.dataTexture(resource.shade),
                 this.dataTexture(resource.def),
-            ]).then(([texture, shade, def]) => {
+            ]) : Promise.resolve([composed?.texture, composed?.shade, composed?.def])).then(([texture, shade, def]) => {
+                if (!texture) throw new Error('没有可用的眼睛贴图');
+                if (composed) this.composedMaps.push(...[texture, shade, def].filter(Boolean));
                 texture.wrapS = THREE.RepeatWrapping;
                 texture.wrapT = THREE.RepeatWrapping;
                 texture.repeat.set(1 / Math.max(1, resource.tileX || 3), 1 / Math.max(1, resource.tileY || 3));
@@ -567,9 +577,9 @@ export class FacialEffectsStage {
                     hasShade: uniforms.gkHasShade?.value,
                     hasDef: uniforms.gkHasDef?.value,
                 };
-                if (uniforms.gkShadeMap) uniforms.gkShadeMap.value = shade;
-                if (uniforms.gkDefMap) uniforms.gkDefMap.value = def;
-                if (uniforms.gkHasShade) uniforms.gkHasShade.value = 1;
+                if (uniforms.gkShadeMap && shade) uniforms.gkShadeMap.value = shade;
+                if (uniforms.gkDefMap && def) uniforms.gkDefMap.value = def;
+                if (uniforms.gkHasShade && shade) uniforms.gkHasShade.value = 1;
             }
             material.needsUpdate = true;
             this.setStarFrame(this.starFrame < 0 ? 0 : this.starFrame);
@@ -849,7 +859,8 @@ export class FacialEffectsStage {
     update() {
         if (!this.state.starEyes || !this.starMaps.length) return;
         const resource = this.starEyeResource() || {};
-        const frame = Math.floor((performance.now() / 1000) * (resource.tileFPS || 10));
+        // An exported frame has to show the sparkle of its own time, however long it took.
+        const frame = Math.floor((this.clock ?? performance.now() / 1000) * (resource.tileFPS || 10));
         if (frame !== this.starFrame) {
             this.starFrame = frame;
             this.setStarFrame(frame);
@@ -881,6 +892,8 @@ export class FacialEffectsStage {
         this.faceRoot = null;
         this.eyeUnder = { left: null, right: null };
         this.starMaps = [];
+        for (const map of this.composedMaps) map.dispose();
+        this.composedMaps = [];
         this.starFrame = -1;
         // disposeObject() owns the previous model's materials and textures.
         // Do not reuse cached objects after that call: its recursive cleanup

@@ -117,7 +117,7 @@ const BeatClips = React.memo<ClipsProps>(({ beat, speaker, cast, selected, pxPer
       <div className={`tl-clip scene${mark}`} style={{ ...row(castRow + 1), ...body }} onPointerDown={pick(speech)}>
         {beat.filter === 'thought-vignette' && <i>内心</i>}
         {beat.filter === 'memory-bw' && <i>回忆</i>}
-        <span>{fileName(beat.background?.value || '默认').replace(/^env_3d_adv_/u, '')}</span>
+        <span>{fileName(beat.background?.value || '默认').replace(/^env_[23]d_(adv_)?/u, '')}</span>
       </div>
       <div className={`tl-clip voice${beat.voice?.status === 'mock' ? ' mock' : ''}${mark}`} style={{ ...row(castRow + 2), ...box(speech, voiceSec) }} onPointerDown={pick(speech)}>
         {wave

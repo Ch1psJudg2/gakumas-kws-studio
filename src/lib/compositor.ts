@@ -11,27 +11,11 @@ import { backgroundStart, isClipActive, mediaKind } from '../../shared/clips.mjs
 import { transitionProgress } from '../../shared/transition.mjs';
 import { videoFrame } from './clip-media';
 import { drawMacaronTransition } from './macaron-transition';
+import { loadImageCached, pictureAt, type StillPicture } from './pictures';
 import type { CharacterMeta, FilterKind, KwsActor, KwsBeat, KwsClip, KwsProject, StageBridgeAPI } from '../types/project';
 
 const W = 1920;
 const H = 1080;
-
-const imageCache = new Map<string, Promise<HTMLImageElement | null>>();
-
-export function loadImageCached(url: string): Promise<HTMLImageElement | null> {
-  if (!url) return Promise.resolve(null);
-  const existing = imageCache.get(url);
-  if (existing) return existing;
-  const p = new Promise<HTMLImageElement | null>(resolve => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = url;
-  });
-  imageCache.set(url, p);
-  return p;
-}
 
 export function findBeatAtTime(project: KwsProject, timeSec: number): { beat: KwsBeat | null; index: number; localTime: number } {
   const beats = project.beats || [];
@@ -64,11 +48,11 @@ export function sampleLipLevel(beat: KwsBeat, timeSec: number): number {
   return Math.max(0, Math.min(0.75, 0.35 + 0.35 * Math.sin(speechOffset * 16) * Math.cos(speechOffset * 5.2)));
 }
 
-type Picture = HTMLImageElement | HTMLVideoElement;
+type Picture = StillPicture | HTMLVideoElement;
 
 const pictureSize = (picture: Picture) => (picture instanceof HTMLVideoElement
   ? { width: picture.videoWidth || 1, height: picture.videoHeight || 1 }
-  : { width: picture.naturalWidth || picture.width || 1, height: picture.naturalHeight || picture.height || 1 });
+  : picture instanceof ImageBitmap ? { width: picture.width, height: picture.height } : { width: picture.naturalWidth || picture.width || 1, height: picture.naturalHeight || picture.height || 1 });
 
 function drawCoverImage(
   ctx: CanvasRenderingContext2D,
@@ -381,6 +365,44 @@ export function clipAtPoint(x: number, y: number): string {
   return [...clipBoxes].reverse().find(inside)?.id || '';
 }
 
+/** Pictures and stickers on a line (matching v1_christmas 26:56!). `moving` is false on the first frame of a paused line. */
+async function drawStickers(ctx: CanvasRenderingContext2D, beat: KwsBeat, localTime: number, moving: boolean) {
+  for (const prop of beat.props || []) {
+    if (!prop?.src) continue;
+    const picture = await pictureAt(prop.src, localTime);
+    if (!picture) continue;
+    const { width, height } = pictureSize(picture);
+    const size = (260 * (prop.scale || 1)) / Math.max(width, height);
+    const pw = width * size;
+    const ph = height * size;
+
+    let animScale = 1;
+    let animOffsetY = 0;
+    let alpha = 1;
+    if (prop.anim === 'pop' && moving) {
+      const t = Math.min(1, localTime / 0.25);
+      animScale = 0.6 + 0.4 * (1 - Math.pow(1 - t, 3));
+      alpha = t;
+    } else if (prop.anim === 'slide' && moving) {
+      const t = Math.min(1, localTime / 0.3);
+      animOffsetY = (1 - Math.pow(1 - t, 3)) * 60;
+      alpha = t;
+    } else if (prop.anim === 'float') {
+      animOffsetY = Math.sin(localTime * 3.2) * 10;
+    }
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.shadowColor = 'rgba(0,0,0,0.35)';
+    ctx.shadowBlur = 16;
+    ctx.shadowOffsetY = 6;
+    ctx.translate((prop.x ?? 0.8) * W, (prop.y ?? 0.35) * H + animOffsetY);
+    ctx.scale(animScale, animScale);
+    ctx.drawImage(picture, -pw / 2, -ph / 2, pw, ph);
+    ctx.restore();
+  }
+}
+
 // Imported pictures and videos, over the characters and under the subtitles.
 async function drawClipPictures(ctx: CanvasRenderingContext2D, clips: KwsClip[], timeSec: number, playing: boolean, gray = false) {
   const boxes: ClipBox[] = [];
@@ -389,7 +411,7 @@ async function drawClipPictures(ctx: CanvasRenderingContext2D, clips: KwsClip[],
   for (const clip of clips) {
     if (!clip.src || (clip.kind !== 'image' && clip.kind !== 'video')) continue;
     const picture = clip.kind === 'image'
-      ? await loadImageCached(clip.src)
+      ? await pictureAt(clip.src, timeSec - clip.startTime)
       : await videoFrame(clip.id, clip.src, timeSec - clip.startTime + (clip.trimSec || 0), playing);
     if (!picture) continue;
     if (clip.fit === 'cover') {
@@ -481,12 +503,14 @@ export async function composeStudioFrame(
   const charById = new Map(characters.map(c => [c.id, c]));
   const speakerMeta = charById.get(beat.speaker);
   const progress = beat.duration > 0 ? Math.min(1, localTime / beat.duration) : 0;
-  const is3dBg = beat.background?.type === '3d' && Boolean(beat.background?.value);
+  // A scene that the stage does not have would be an empty white picture.
+  const is3dBg = beat.background?.type === '3d' && Boolean(beat.background?.value)
+    && (stageBridge?.hasScene?.(beat.background.value) ?? true);
   const clips = (project.clips || []).filter(clip => isClipActive(clip, timeSec));
   const bgSrc = beat.background?.type === '2d' ? beat.background.value : '';
   const bgImg = !bgSrc ? null : mediaKind(bgSrc) === 'video'
     ? await videoFrame('background', bgSrc, timeSec - backgroundStart(project.beats, index), playing, true)
-    : await loadImageCached(bgSrc);
+    : await pictureAt(bgSrc, timeSec - backgroundStart(project.beats, index));
 
   const talkLevel = sampleLipLevel(beat, timeSec);
   const actors = beat.actors || [];
@@ -498,16 +522,17 @@ export async function composeStudioFrame(
       { actor: leftActor, dx: 0, dw: 958 },
       { actor: rightActor, dx: 962, dw: 958 },
     ];
+    // The preview and the export ask the stage for the same picture, so that the
+    // actors stand in the video exactly as they do in the editor.
     const hasAny3d = is3dBg || leftActor.kind === '3d' || rightActor.kind === '3d';
-    const wantsDirectSplit = Boolean(directWebglOverlay && !deterministic && stageBridge?.renderSplitFrame && hasAny3d);
-
-    if (wantsDirectSplit && stageBridge?.renderSplitFrame) {
-      const splitCanvas = await stageBridge.renderSplitFrame({
+    const splitCanvas = hasAny3d && stageBridge?.renderSplitFrame
+      ? await stageBridge.renderSplitFrame({
         scene3d: is3dBg ? beat.background.value : '',
         shot: beat.shot || 'bust',
         customCamera: beat.customCamera,
         playing,
         seek,
+        deterministic,
         scrubbing,
         deltaSec,
         fps,
@@ -530,128 +555,52 @@ export async function composeStudioFrame(
               }
             : null
         ),
-      });
+      })
+      : null;
+    const stageDrawn = Boolean(splitCanvas && splitCanvas.width > 0 && splitCanvas.height > 0);
+    // In the live preview the stage shows through below this canvas.
+    directWebglActive = stageDrawn && directWebglOverlay && !deterministic;
+    clearCanvasCtx(bgCtx);
 
-      if (splitCanvas && splitCanvas.width > 0 && splitCanvas.height > 0) {
-        // Zero-copy GPU split-screen: WebGL drew both halves directly via setViewport/setScissor
-        directWebglActive = true;
-        if (bgCtx) {
-          const bw = bgCtx.canvas?.width || W;
-          const bh = bgCtx.canvas?.height || H;
-          bgCtx.save();
-          bgCtx.setTransform(bw / W, 0, 0, bh / H, 0, 0);
-          bgCtx.clearRect(0, 0, W, H);
-          if (bgImg) {
-            for (const half of halves) {
-              bgCtx.save();
-              bgCtx.beginPath();
-              bgCtx.rect(half.dx, 0, half.dw, H);
-              bgCtx.clip();
-              drawCoverImage(bgCtx, bgImg, half.dx, 0, half.dw, H, beat.background?.pan || 'none', progress);
-              bgCtx.restore();
-            }
-          }
-          bgCtx.restore();
-        }
-        for (const half of halves) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(half.dx, 0, half.dw, H);
-          ctx.clip();
-          if (half.actor.kind === '2d-silhouette') {
-            await drawProducerSilhouette(ctx, half.actor, { x: half.dx, y: 0, w: half.dw, h: H }, 0.5);
-          }
-          const shouldDim = half.actor.dimmed ?? (beat.speaker !== half.actor.id && beat.speaker !== 'narrator');
-          if (shouldDim) {
-            ctx.fillStyle = 'rgba(14, 18, 28, 0.44)';
-            ctx.fillRect(half.dx, 0, half.dw, H);
-          }
-          ctx.restore();
-        }
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-        ctx.fillRect(958, 0, 4, H);
-      } else {
-        clearCanvasCtx(bgCtx);
-        drawFallbackBackdrop(ctx, 0, 0, W, H, is3dBg ? '正在加载 3D 角色与场景...' : '');
-      }
-    } else {
-      clearCanvasCtx(bgCtx);
-      // Deterministic / export split-screen: cache static 3D room ONCE per beat
-      const splitBg = is3dBg && stageBridge?.getSplitBackground
-        ? await stageBridge.getSplitBackground({
-            scene3d: beat.background.value,
-            shot: beat.shot || 'bust',
-            customCamera: beat.customCamera,
-          })
-        : null;
-
+    const eachHalf = (target: CanvasRenderingContext2D, draw: (half: (typeof halves)[number]) => void) => {
       for (const half of halves) {
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(half.dx, 0, half.dw, H);
-        ctx.clip();
-
-        if (bgImg) {
-          drawCoverImage(ctx, bgImg, half.dx, 0, half.dw, H, beat.background?.pan || 'none', progress);
-        } else if (splitBg && splitBg.width > 0 && splitBg.height > 0) {
-          const bsw = Math.min(splitBg.width, Math.round(splitBg.height * (half.dw / H)));
-          const bsx = Math.round((splitBg.width - bsw) / 2);
-          ctx.drawImage(splitBg, bsx, 0, bsw, splitBg.height, half.dx, 0, half.dw, H);
-        } else {
-          drawFallbackBackdrop(ctx, half.dx, 0, half.dw, H, is3dBg && !stageBridge ? '正在连接 3D 渲染引擎...' : '');
-        }
-
-        if (half.actor.kind === '3d' && stageBridge) {
-          const isSpeaking = half.actor.id === beat.speaker;
-          const stageCanvas = await stageBridge.renderFrame({
-            scene3d: splitBg ? '' : (is3dBg ? beat.background.value : ''),
-            shot: beat.shot || 'bust',
-            customCamera: beat.customCamera,
-            playing,
-            seek,
-            deterministic,
-            deltaSec,
-            fps,
-            scrubbing,
-            actors: [{
-              beatId: `${beat.id}-${half.actor.slot}`,
-              idolId: half.actor.id,
-              costume: half.actor.costume || 'Default',
-              slot: 'center',
-              cue: half.actor.cue || 'idle',
-              face: half.actor.face || 'neutral',
-              effects: half.actor.effects || [],
-              gaze: half.actor.gaze || 'camera',
-              localTime,
-              talkLevel: isSpeaking ? talkLevel : 0,
-              offsetX: half.actor.offsetX || 0,
-              offsetY: half.actor.offsetY || 0,
-              offsetZ: half.actor.offsetZ || 0,
-              yaw: half.actor.yaw || 0,
-            }],
-          });
-          if (stageCanvas && stageCanvas.width > 0 && stageCanvas.height > 0) {
-            const sw = Math.min(stageCanvas.width, Math.round(stageCanvas.height * (half.dw / H)));
-            const sx = Math.round((stageCanvas.width - sw) / 2);
-            ctx.drawImage(stageCanvas, sx, 0, sw, stageCanvas.height, half.dx, 0, half.dw, H);
-          } else if (is3dBg && !splitBg) {
-            drawFallbackBackdrop(ctx, half.dx, 0, half.dw, H, '正在加载 3D 角色与场景...');
-          }
-        } else if (half.actor.kind === '2d-silhouette') {
-          await drawProducerSilhouette(ctx, half.actor, { x: half.dx, y: 0, w: half.dw, h: H }, 0.5);
-        }
-
-        const shouldDim = half.actor.dimmed ?? (beat.speaker !== half.actor.id && beat.speaker !== 'narrator');
-        if (shouldDim) {
-          ctx.fillStyle = 'rgba(14, 18, 28, 0.44)';
-          ctx.fillRect(half.dx, 0, half.dw, H);
-        }
-        ctx.restore();
+        target.save();
+        target.beginPath();
+        target.rect(half.dx, 0, half.dw, H);
+        target.clip();
+        draw(half);
+        target.restore();
       }
-
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-      ctx.fillRect(958, 0, 4, H);
+    };
+    const backTarget = directWebglActive ? bgCtx : ctx;
+    if (backTarget) {
+      backTarget.save();
+      if (backTarget !== ctx) backTarget.setTransform((backTarget.canvas?.width || W) / W, 0, 0, (backTarget.canvas?.height || H) / H, 0, 0);
+      eachHalf(backTarget, half => {
+        if (bgImg) drawCoverImage(backTarget, bgImg, half.dx, 0, half.dw, H, beat.background?.pan || 'none', progress);
+        else if (!stageDrawn || !is3dBg) drawFallbackBackdrop(backTarget, half.dx, 0, half.dw, H, is3dBg ? '正在加载 3D 角色与场景...' : '');
+      });
+      backTarget.restore();
     }
+    if (stageDrawn && !directWebglActive) ctx.drawImage(splitCanvas!, 0, 0, W, H);
+
+    for (const half of halves) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(half.dx, 0, half.dw, H);
+      ctx.clip();
+      if (half.actor.kind === '2d-silhouette') {
+        await drawProducerSilhouette(ctx, half.actor, { x: half.dx, y: 0, w: half.dw, h: H }, 0.5);
+      }
+      const shouldDim = half.actor.dimmed ?? (beat.speaker !== half.actor.id && beat.speaker !== 'narrator');
+      if (shouldDim) {
+        ctx.fillStyle = 'rgba(14, 18, 28, 0.44)';
+        ctx.fillRect(half.dx, 0, half.dw, H);
+      }
+      ctx.restore();
+    }
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.fillRect(958, 0, 4, H);
   } else {
     // Standard single / duo / trio / empty stage
     const actors3d = beat.layout === 'empty' ? [] : actors.filter(a => a.kind === '3d');
@@ -697,6 +646,8 @@ export async function composeStudioFrame(
           bgCtx.clearRect(0, 0, W, H);
           if (bgImg) {
             drawCoverImage(bgCtx, bgImg, 0, 0, W, H, beat.background?.pan || 'none', progress);
+          } else if (!is3dBg) {
+            drawFallbackBackdrop(bgCtx, 0, 0, W, H);
           }
           bgCtx.restore();
         }
@@ -759,46 +710,7 @@ export async function composeStudioFrame(
     }
   }
 
-  // Props & Stickers overlay (matching v1_christmas 26:56!)
-  for (const prop of beat.props || []) {
-    if (!prop?.src) continue;
-    const img = await loadImageCached(prop.src);
-    if (!img) continue;
-    const baseSize = 260 * (prop.scale || 1);
-    const aspect = (img.naturalWidth || 1) / Math.max(1, img.naturalHeight || 1);
-    const pw = aspect >= 1 ? baseSize : baseSize * aspect;
-    const ph = aspect >= 1 ? baseSize / aspect : baseSize;
-
-    let animScale = 1;
-    let animOffsetY = 0;
-    let alpha = 1;
-    const isAnimatedPlayback = playing || deterministic || localTime > 0.02;
-    if (prop.anim === 'pop' && isAnimatedPlayback) {
-      const t = Math.min(1, localTime / 0.25);
-      animScale = 0.6 + 0.4 * (1 - Math.pow(1 - t, 3));
-      alpha = t;
-    } else if (prop.anim === 'slide' && isAnimatedPlayback) {
-      const t = Math.min(1, localTime / 0.3);
-      animOffsetY = (1 - Math.pow(1 - t, 3)) * 60;
-      alpha = t;
-    } else if (prop.anim === 'float') {
-      animOffsetY = Math.sin(localTime * 3.2) * 10;
-    }
-
-    const cx = (prop.x ?? 0.8) * W;
-    const cy = (prop.y ?? 0.35) * H + animOffsetY;
-
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.shadowColor = 'rgba(0,0,0,0.35)';
-    ctx.shadowBlur = 16;
-    ctx.shadowOffsetY = 6;
-    ctx.translate(cx, cy);
-    ctx.scale(animScale, animScale);
-    ctx.drawImage(img, -pw / 2, -ph / 2, pw, ph);
-    ctx.restore();
-  }
-
+  await drawStickers(ctx, beat, localTime, playing || deterministic || localTime > 0.02);
   await drawClipPictures(ctx, clips, timeSec, playing, directWebglActive && beat.filter === 'memory-bw');
 
   // Screen Filter (Memory B&W or Thought Vignette — below subtitles!)
@@ -882,40 +794,7 @@ export async function render2dOverlayOnly(opts: {
       }
     }
 
-    for (const prop of beat.props || []) {
-      if (!prop?.src) continue;
-      const img = await loadImageCached(prop.src);
-      if (!img) continue;
-      const baseSize = 260 * (prop.scale || 1);
-      const aspect = (img.naturalWidth || 1) / Math.max(1, img.naturalHeight || 1);
-      const pw = aspect >= 1 ? baseSize : baseSize * aspect;
-      const ph = aspect >= 1 ? baseSize / aspect : baseSize;
-      let animScale = 1;
-      let animOffsetY = 0;
-      let alpha = 1;
-      if (prop.anim === 'pop' && localTime > 0.02) {
-        const t = Math.min(1, localTime / 0.25);
-        animScale = 0.6 + 0.4 * (1 - Math.pow(1 - t, 3));
-        alpha = t;
-      } else if (prop.anim === 'slide' && localTime > 0.02) {
-        const t = Math.min(1, localTime / 0.3);
-        animOffsetY = (1 - Math.pow(1 - t, 3)) * 60;
-        alpha = t;
-      } else if (prop.anim === 'float') {
-        animOffsetY = Math.sin(localTime * 3.2) * 10;
-      }
-      const cx = (prop.x ?? 0.8) * W;
-      const cy = (prop.y ?? 0.35) * H + animOffsetY;
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.shadowColor = 'rgba(0,0,0,0.35)';
-      ctx.shadowBlur = 16;
-      ctx.shadowOffsetY = 6;
-      ctx.translate(cx, cy);
-      ctx.scale(animScale, animScale);
-      ctx.drawImage(img, -pw / 2, -ph / 2, pw, ph);
-      ctx.restore();
-    }
+    await drawStickers(ctx, beat, localTime, localTime > 0.02);
 
     const clips = (project.clips || []).filter(clip => isClipActive(clip, beat.startTime + localTime));
     await drawClipPictures(ctx, clips, beat.startTime + localTime, false);

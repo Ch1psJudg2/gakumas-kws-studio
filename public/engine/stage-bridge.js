@@ -3,38 +3,31 @@
 // + serialized 1-at-a-time incremental LRU actor/scene pool (max 6 actors, max 2 scenes).
 
 import * as THREE from 'three';
-import { createSceneDirector, setLivePictureOptions } from './live-portrait.js?v=20270102-noon-haze';
-import { BeatScenePool } from './beat-scene-pool.js?v=20270102-noon-haze';
+import { createSceneDirector, setLivePictureOptions } from './live-portrait.js?v=20270102-polish-v3';
+import { BeatScenePool } from './beat-scene-pool.js?v=20270102-polish-v4';
 import { loadResourceLibrary, canonicalResourceKey } from './asset-runtime.js?v=20270102-editor-polish';
 import { resourceCatalog } from './dialogue-asset-plan.js?v=20270102-editor-polish';
 import { motionAvailability } from './library-client.js?v=20270102-editor-polish';
 import { indexMotionFiles, seededRandom } from './core.js?v=20270102-editor-polish';
 import { BEAT_PAIRED_CUE_IDS, BEAT_NAMED_FACES, BEAT_FACE_IDS, isBeatMotionFile } from './beat-cues.js?v=20270102-editor-polish';
-import { BEAT_SCENE_ASSETS } from './beat-scene-assets.js';
+import { BEAT_SCENE_ASSETS } from './beat-scene-assets.js?v=20270102-polish-v2';
 import { BEAT_BACKGROUND_NAMES } from './beat-backgrounds.js';
 import { BEAT_BACKGROUND_LABELS } from './beat-background-labels.js';
-import { resolveBeatBackgroundAsset } from './beat-background-assets.js';
+import { resolveBeatBackgroundAsset, sceneDirName } from './beat-background-assets.js?v=20270102-polish-v4';
 import { costumeEntryKey, resolveBeatCostume } from './beat-costumes.js';
-import { resolveBeatCue } from './beat-protocol.js?v=20270102-editor-polish';
+import { resolveBeatCue } from './beat-protocol.js?v=20270102-polish-v4';
 import { BEAT_SPEAKER_NAMES } from './beat-player-core.js?v=20270102-editor-polish';
 import { SCENE_IDOLS } from './scene-protocol.js';
+import { actorShotView, framesActor } from './beat-shot-framing.js?v=20270102-polish-v2';
 import { applyCameraFocal, applyCameraPose, cameraPoseFromObject } from './scene-free-look.js';
 
 const NAME_BY_ID = Object.fromEntries(Object.entries(SCENE_IDOLS).map(([name, id]) => [id, name]));
 const IDENTITY_FRAME = Object.freeze({ scale: 1, shiftX: 0, originY: 0.5 });
 
+// World units per metre of a GLB actor
+const ACTOR_SCALE = 12.5;
 const MAX_LOADED_ACTORS = 6;
 const MAX_LOADED_SCENES = 2;
-
-// Shot framing presets calibrated to Gakumas GLB actor height (~19.5 units, chest ~14.5, head ~16.8)
-// matching reference video waist-up / bust / close-up proportions.
-const SHOT_CAMERA_PRESETS = Object.freeze({
-  wide:     { x: 0, y: 12.6, z: 22.5, yaw: 0, pitch: -0.02, focal: 42 },
-  medium:   { x: 0, y: 14.5, z: 16.5, yaw: 0, pitch: -0.015, focal: 46 },
-  bust:     { x: 0, y: 15.6, z: 12.6, yaw: 0, pitch: -0.008, focal: 50 },
-  close:    { x: 0, y: 16.6, z: 9.8,  yaw: 0, pitch: 0.0,   focal: 54 },
-  reaction: { x: 0, y: 15.9, z: 11.4, yaw: 0, pitch: 0.0,   focal: 52 },
-});
 
 const SLOT_X = Object.freeze({
   left: -5.4,
@@ -131,8 +124,6 @@ class KwsStageBridge {
     this.playing = false;
     this.freeLookEnabled = false;
     this.customCameraOverride = null;
-    this.splitBgCanvas = null;
-    this.splitBgKey = '';
     this.fastPreview = false;
     this._lookTarget = new THREE.Vector3();
     this.statusListeners = new Set();
@@ -301,7 +292,6 @@ class KwsStageBridge {
       el.style.width = `${width}px`;
       el.style.height = `${height}px`;
     }
-    this.splitBgKey = '';
     for (const entry of this.director?.allEntries?.() || []) {
       if (entry.player) {
         entry.player.shadowMapSize = 1024;
@@ -322,7 +312,6 @@ class KwsStageBridge {
       el.style.width = '100%';
       el.style.height = '100%';
     }
-    this.splitBgKey = '';
     for (const entry of this.director?.allEntries?.() || []) {
       if (entry.player) {
         entry.player.shadowMapSize = 1024;
@@ -417,7 +406,6 @@ class KwsStageBridge {
         try { old.stage.attachTo(); old.stage.unload(); } catch { /* ignore */ }
       }
       this.sceneKey = '';
-      this.splitBgKey = '';
     }
   }
 
@@ -755,11 +743,16 @@ class KwsStageBridge {
   resolveScene(bgId) {
     const raw = String(bgId || '').trim();
     if (!raw) return { name: '', kind: '' };
-    const asset = resolveBeatBackgroundAsset(raw);
+    let asset = resolveBeatBackgroundAsset(raw);
+    if (!asset.matched) asset = resolveBeatBackgroundAsset(sceneDirName(raw));
     if (asset.kind === '3d' && asset.matched) {
       return { name: asset.name, kind: '3d', layout: asset.defaultLayout || '' };
     }
     return { name: '', kind: '' };
+  }
+
+  hasScene(bgId) {
+    return this.resolveScene(bgId).kind === '3d';
   }
 
   presentSceneDirect(sceneName, hostPlayer, sceneShot, opts = {}) {
@@ -791,83 +784,21 @@ class KwsStageBridge {
     return true;
   }
 
-  async getSplitBackground(spec) {
-    await this.readyPromise;
-    const director = this.director;
-    const stage = director?.stage;
-    if (!director || !stage?.shared) return null;
-    const scene = this.resolveScene(spec?.scene3d);
-    if (scene.kind !== '3d') return null;
-
-    if (!this.scenePool?.entries.get(scene.name)?.loaded) {
-      await this.prepare({ cast: [], scenes: [scene.name] });
-    }
-    const roomEntry = this.scenePool?.entries?.get(scene.name);
-    const roomStage = roomEntry?.loaded ? roomEntry.stage : null;
-    if (!roomStage) return null;
-
-    const requestedShot = spec?.shot || 'bust';
-    const sceneShot = requestedShot === 'bust' ? 'reaction' : requestedShot;
-    stage.pauseLoop?.();
-    this.suppressAutoCompose();
-    stage.syncSize?.();
-    const w = stage.canvas?.width || 1280;
-    const h = stage.canvas?.height || 720;
-    const key = `${scene.name}|${sceneShot}|${JSON.stringify(spec?.customCamera || null)}|${w}x${h}`;
-
-    if (this.splitBgKey === key && this.splitBgCanvas && this.splitBgCanvas.width === w && this.splitBgCanvas.height === h) {
-      return this.splitBgCanvas;
-    }
-
-    for (const entry of director.allEntries()) {
-      entry.present = false;
-      entry.view?.hide?.();
-      entry.player?.setPresentationActive?.(false);
-      entry.player?.setMergedHost?.(null);
-      entry.player?.setStageScene?.(null);
-    }
-
-    const opts = scene.layout ? { layout: scene.layout } : {};
-    this.presentSceneDirect(scene.name, null, sceneShot, opts);
-
-    const prevClearAlpha = stage.renderer.getClearAlpha?.() ?? 0;
-    stage.renderer.setRenderTarget(null);
+  // Empties the visible canvas. The hair pass is the last to draw and leaves depth
+  // writing off, and a clear with that mask keeps the old depth: the previous actor
+  // then stays cut out of the next picture, as a black shape once it is a video.
+  clearStage(stage) {
+    const { renderer } = stage;
+    const previousAlpha = renderer.getClearAlpha?.() ?? 0;
+    renderer.setRenderTarget(null);
     stage.resetCanvasViewport?.();
-    stage.renderer.setClearAlpha?.(0);
-    stage.renderer.clear(true, true, true);
-    stage.renderer.setClearAlpha?.(prevClearAlpha);
-    this.drawDirectViewport({
-      stage,
-      roomStage,
-      roomView: null,
-      hostEntry: null,
-      guestEntries: [],
-      cameraPose: spec?.customCamera || null,
-      focal: spec?.customCamera?.focal || null,
-      defaultFov: null,
-      viewport: { x: 0, y: 0, w, h },
-      enableShadowAndOutline: true,
-    });
-
-    const srcCanvas = this.getCanvas();
-    if (!srcCanvas || srcCanvas.width <= 0 || srcCanvas.height <= 0) return null;
-
-    if (!this.splitBgCanvas) this.splitBgCanvas = document.createElement('canvas');
-    if (this.splitBgCanvas.width !== srcCanvas.width || this.splitBgCanvas.height !== srcCanvas.height) {
-      this.splitBgCanvas.width = srcCanvas.width;
-      this.splitBgCanvas.height = srcCanvas.height;
-    }
-    const bgCtx = this.splitBgCanvas.getContext('2d');
-    bgCtx.clearRect(0, 0, this.splitBgCanvas.width, this.splitBgCanvas.height);
-    bgCtx.drawImage(srcCanvas, 0, 0);
-    this.splitBgKey = key;
-
-    roomStage.attachTo?.();
-    this.sceneKey = '||';
-    this.host = null;
-    this.layoutCamera = null;
-
-    return this.splitBgCanvas;
+    const { color, depth, stencil } = renderer.state?.buffers || {};
+    color?.setMask(true);
+    depth?.setMask(true);
+    stencil?.setMask(0xff);
+    renderer.setClearAlpha?.(0);
+    renderer.clear(true, true, true);
+    renderer.setClearAlpha?.(previousAlpha);
   }
 
   async renderFrame(spec) {
@@ -991,7 +922,7 @@ class KwsStageBridge {
           blackFace: valSet.has('black-face'),
           blackLines: valSet.has('black-lines'),
           futougou: valSet.has('unequal-eyes') || valSet.has('futougou'),
-        }).catch(() => {});
+        }).catch(error => console.warn('[KwsStageBridge] facial effect failed:', actor.idolId, effectSig, error));
       }
 
       visiblePairs.push({ actor, entry });
@@ -1044,28 +975,20 @@ class KwsStageBridge {
       return null;
     }
 
-    const shotPreset = SHOT_CAMERA_PRESETS[requestedShot] || SHOT_CAMERA_PRESETS.medium;
+    let fov = this.layoutCamera?.fov || null;
     let cameraPose = this.customCameraOverride?.pose || spec?.customCamera || null;
     let focal = this.customCameraOverride?.focal || spec?.customCamera?.focal || null;
 
     if (!cameraPose) {
-      if (scene.kind === '3d' && this.layoutCamera?.pose) {
+      const room = scene.kind === '3d' ? this.scenePool?.entries?.get(scene.name)?.stage : null;
+      const layout = room ? room.sidecar?.layouts?.[room.layoutId] : null;
+      if (host && framesActor(requestedShot, layout, count)) {
+        const view = actorShotView(requestedShot, host.player?.sceneModelFrame, { scale: ACTOR_SCALE, count });
+        cameraPose = { x: 0, y: view.position[1], z: view.position[2], yaw: 0, pitch: 0 };
+        fov = view.fov;
+      } else if (this.layoutCamera?.pose) {
         cameraPose = { ...this.layoutCamera.pose };
-        if (count >= 2) {
-          cameraPose.z += count >= 3 ? 6.5 : 3.5;
-        }
-        focal = focal || null;
-      } else {
-        const zBoost = count >= 3 ? 8.5 : count === 2 ? 4.8 : 0;
-        const yAdj = count >= 2 ? -0.45 : 0;
-        cameraPose = {
-          x: shotPreset.x,
-          y: shotPreset.y + yAdj,
-          z: shotPreset.z + zBoost,
-          yaw: shotPreset.yaw,
-          pitch: shotPreset.pitch,
-        };
-        focal = shotPreset.focal;
+        if (count >= 2) cameraPose.z += count >= 3 ? 6.5 : 3.5;
       }
     }
 
@@ -1074,8 +997,8 @@ class KwsStageBridge {
     for (const camera of cameras) {
       if (cameraPose) applyCameraPose(camera, cameraPose);
       if (focal) applyCameraFocal(camera, focal);
-      else if (this.layoutCamera?.fov) {
-        camera.fov = this.layoutCamera.fov;
+      else if (fov) {
+        camera.fov = fov;
         camera.updateProjectionMatrix();
       }
       if (host?.player?.stageScene?.ensureCameraRange) {
@@ -1096,12 +1019,7 @@ class KwsStageBridge {
       this.suppressAutoCompose();
       const roomEntry = scene.kind === '3d' ? this.scenePool?.entries?.get(scene.name) : null;
       const roomStage = roomEntry?.loaded ? roomEntry.stage : null;
-      const prevClearAlpha = stage.renderer.getClearAlpha?.() ?? 0;
-      stage.renderer.setRenderTarget(null);
-      stage.resetCanvasViewport();
-      stage.renderer.setClearAlpha?.(0);
-      stage.renderer.clear(true, true, true);
-      stage.renderer.setClearAlpha?.(prevClearAlpha);
+      this.clearStage(stage);
       this.drawDirectViewport({
         stage,
         roomStage,
@@ -1110,7 +1028,7 @@ class KwsStageBridge {
         guestEntries: others.map(p => p.entry),
         cameraPose,
         focal,
-        defaultFov: this.layoutCamera?.fov || null,
+        defaultFov: fov,
         viewport: { x: 0, y: 0, w: stage.canvas.width, h: stage.canvas.height },
         enableShadowAndOutline: true,
       });
@@ -1161,8 +1079,8 @@ class KwsStageBridge {
         camera.up.fromArray(roomView.up);
         camera.lookAt(this._lookTarget.fromArray(roomView.target));
         camera.fov = roomView.fov;
-        camera.near = roomView.near;
-        camera.far = roomView.far;
+        if (roomView.near) camera.near = roomView.near;
+        if (roomView.far) camera.far = roomView.far;
       } else {
         camera.up.set(0, 1, 0);
       }
@@ -1246,13 +1164,21 @@ class KwsStageBridge {
             gPlayer.shadowMapSlot = 0;
             gPlayer.updateGakumasUniforms?.();
             renderer.clear(false, false, true);
-            gPlayer.hairCoverStage.renderFrame(
-              renderer,
-              stage.outlineEffect,
-              gPlayer.scene,
-              gCam,
-              gPlayer.gakumasPasses?.hairCover,
-            );
+            // Each actor has a scene of their own here; clearing for the second one
+            // would wipe out the first.
+            const { autoClear } = renderer;
+            renderer.autoClear = false;
+            try {
+              gPlayer.hairCoverStage.renderFrame(
+                renderer,
+                stage.outlineEffect,
+                gPlayer.scene,
+                gCam,
+                gPlayer.gakumasPasses?.hairCover,
+              );
+            } finally {
+              renderer.autoClear = autoClear;
+            }
           }
         }
       } finally {
@@ -1403,7 +1329,7 @@ class KwsStageBridge {
           blackFace: valSet.has('black-face'),
           blackLines: valSet.has('black-lines'),
           futougou: valSet.has('unequal-eyes') || valSet.has('futougou'),
-        }).catch(() => {});
+        }).catch(error => console.warn('[KwsStageBridge] facial effect failed:', actor.idolId, effectSig, error));
       }
     }
 
@@ -1420,22 +1346,15 @@ class KwsStageBridge {
       roomView = roomStage.cameraView(roomStage.layoutId, null, 1);
     }
 
-    const shotPreset = SHOT_CAMERA_PRESETS[requestedShot] || SHOT_CAMERA_PRESETS.bust;
-    const cameraPose = this.customCameraOverride?.pose || spec?.customCamera || (roomView ? null : {
-      x: shotPreset.x,
-      y: shotPreset.y,
-      z: shotPreset.z,
-      yaw: shotPreset.yaw,
-      pitch: shotPreset.pitch,
-    });
-    const focal = this.customCameraOverride?.focal || spec?.customCamera?.focal || (roomView ? null : shotPreset.focal);
+    const layout = roomStage ? roomStage.sidecar?.layouts?.[roomStage.layoutId] : null;
+    const viewFor = entry => {
+      if (!entry || !framesActor(requestedShot, layout)) return roomView;
+      return { near: null, far: null, ...roomView, ...actorShotView(requestedShot, entry.player?.sceneModelFrame, { scale: ACTOR_SCALE }) };
+    };
+    const cameraPose = this.customCameraOverride?.pose || spec?.customCamera || null;
+    const focal = this.customCameraOverride?.focal || spec?.customCamera?.focal || null;
 
-    const prevClearAlpha = stage.renderer.getClearAlpha?.() ?? 0;
-    stage.renderer.setRenderTarget(null);
-    stage.resetCanvasViewport();
-    stage.renderer.setClearAlpha?.(0);
-    stage.renderer.clear(true, true, true);
-    stage.renderer.setClearAlpha?.(prevClearAlpha);
+    this.clearStage(stage);
 
     const leftW = Math.floor(cw * (958 / 1920));
     const rightX = Math.ceil(cw * (962 / 1920));
@@ -1448,15 +1367,16 @@ class KwsStageBridge {
     for (let i = 0; i < 2; i++) {
       const halfEntry = halfEntries[i]?.entry || null;
       if (!halfEntry && !roomStage) continue;
+      const view = viewFor(halfEntry);
       this.drawDirectViewport({
         stage,
         roomStage,
-        roomView,
+        roomView: view,
         hostEntry: halfEntry,
         guestEntries: [],
         cameraPose,
         focal,
-        defaultFov: roomView?.fov || null,
+        defaultFov: view?.fov || null,
         viewport: viewports[i],
         enableShadowAndOutline,
       });
@@ -1474,6 +1394,7 @@ class KwsStageBridge {
     const faceName = actor.face || 'neutral';
     const clipSig = `${actor.beatId || ''}|${cueName}|${faceName}`;
     const localTime = Math.max(0, Number(actor.localTime) || 0);
+    if (player.facialEffects) player.facialEffects.clock = localTime;
 
     let state = this.motionState.get(key);
     if (!state) {

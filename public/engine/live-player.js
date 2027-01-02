@@ -7,7 +7,7 @@
 // stage/stage.glb, audio.wav. URL: ?data=<folder>&cast=fktn,hski,ttmr,kllj
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { BeatPlayerApp } from './beat-player.js?v=20261202-profile-bytes';
+import { BeatPlayerApp } from './beat-player.js?v=20270102-polish-v4';
 import { SCENE_IDOLS } from './scene-protocol.js?v=20261111-hkne-motions-v1';
 import { activeClip, StageTimeline } from './live-stage-timeline.js?v=20261123-float-v1';
 import { LiveScreenVideos } from './live-screen-video.js?v=20261120-aiknow-screen-video-v1';

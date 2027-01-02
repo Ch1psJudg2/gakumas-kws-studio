@@ -1,12 +1,20 @@
 import './beat-background-routing.js?v=20261108-chat-clock-v1';
 import { resolveBeatBackground, BEAT_3D_SCENE_RULES } from './beat-background-catalog.js?v=20261029-bg-filename-v1';
-import { BEAT_SCENE_ASSETS } from './beat-scene-assets.js?v=20261007-beat-scenes-v1';
+import { BEAT_SCENE_ASSETS } from './beat-scene-assets.js?v=20270102-polish-v2';
 
 const TIMES = ['morning', 'noon', 'evening', 'night'];
 const TIME = /-(morning|noon|evening|night|other)$/u;
 const clean = value => String(value || '').trim().replace(/\.png$/iu, '');
 const expand = value => globalThis.HatsuBeatBackgroundRouting.expandBackground(value);
 const shortScene = value => value.replace(/^env_3d_(adv|lesson)_/u, '3d-$1-');
+
+/** Name of a scene for the ids that older projects have: `live-courtyard-00-00-noon`, `home-classroom-noon`. */
+export function sceneDirName(value) {
+    const id = clean(value).replace(/^env_3d_/u, '');
+    const home = id.match(/^home[-_]classroom-(morning|noon|evening|night)$/u);
+    if (home) return `env_3d_home_classroom-00-00-${home[1]}`;
+    return `env_3d_${id.replace(/^([a-z]+)-/u, '$1_')}`;
+}
 
 export function isBeatScene(value) {
     return /^(?:env_3d_|3d-)/u.test(clean(expand(value)));

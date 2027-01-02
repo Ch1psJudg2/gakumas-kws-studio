@@ -222,7 +222,9 @@ export interface CatalogData {
     local?: boolean;
     costumes: Array<{ id: string; name: string }>;
   }>;
-  scenes: Array<{ id: string; name: string; kind: '3d' | '2d' }>;
+  scenes: Array<{ id: string; name: string; kind: '3d' | '2d'; group?: string; time?: string }>;
+  /** The 2D backgrounds that come with the game. */
+  pictures?: Array<{ id: string; name: string; group: string; time: string; url: string; thumb: string }>;
   cues: string[];
   faces: string[];
   bodyMotions: MotionEntry[];
@@ -296,21 +298,18 @@ export interface StageBridgeAPI {
     effects: Array<{ id: string; label: string }>;
   };
   getCanvas(): HTMLCanvasElement | null;
+  hasScene?(id: string): boolean;
   setStageSize(width: number, height: number): void;
   resetStageSize(): void;
   setFastPreview?(enabled: boolean): void;
   getFastPreview?(): boolean;
-  getSplitBackground?(spec: {
-    scene3d: string;
-    shot: ShotKind;
-    customCamera?: KwsBeat['customCamera'];
-  }): Promise<HTMLCanvasElement | null>;
   renderSplitFrame?(spec: {
     scene3d: string;
     shot: ShotKind;
     customCamera?: KwsBeat['customCamera'];
     playing?: boolean;
     seek?: boolean;
+    deterministic?: boolean;
     scrubbing?: boolean;
     deltaSec?: number;
     fps?: number;

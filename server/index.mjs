@@ -11,8 +11,9 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 import { createDmmScanner } from './dmm-scanner.mjs';
-import { createExportService } from './export-service.mjs';
+import { createExportService, resolveFfmpegPath } from './export-service.mjs';
 import { compileScriptToProject, createProjectStore, reflowProject, validateProject } from './project-store.mjs';
+import { createThumbnails } from './backgrounds.mjs';
 import { createR2CacheMirror } from './r2-cache.mjs';
 import { mediaKind } from '../shared/clips.mjs';
 import { createTranslateService } from './translate-service.mjs';
@@ -93,6 +94,18 @@ const exportService = createExportService({
   projectsDir: dirs.projectsDir,
   mediaDir: dirs.mediaDir,
   getTtsConfig: () => ttsService.getConfig(),
+});
+let thumbFfmpeg = { configured: null, path: '' };
+const backgroundThumbnail = createThumbnails({
+  dir: path.join(dirs.cacheDir, '..', 'thumbs'),
+  ensureCached: key => r2Cache.ensureCached(key),
+  getFfmpegPath: async () => {
+    const configured = ttsService.getConfig().ffmpegPath || 'ffmpeg';
+    if (!thumbFfmpeg.path || thumbFfmpeg.configured !== configured) {
+      thumbFfmpeg = { configured, path: (await resolveFfmpegPath(configured)).path };
+    }
+    return thumbFfmpeg.path;
+  },
 });
 const dmmScanner = createDmmScanner({ toolsDir: dirs.toolsDir, mediaDir: dirs.mediaDir });
 const unityHost = createUnityHostService({ rootDir: ROOT });
@@ -226,6 +239,11 @@ const server = http.createServer(async (req, res) => {
     // 3. Unified Asset Catalog
     if (p === '/api/catalog' && req.method === 'GET') {
       return sendJson(res, 200, projectStore.getServerCatalog());
+    }
+    const thumbMatch = p.match(/^\/api\/backgrounds\/thumb\/([^/]+)\.jpg$/);
+    if (thumbMatch && req.method === 'GET') {
+      if (await serveStaticFile(req, res, await backgroundThumbnail(thumbMatch[1]))) return;
+      return sendJson(res, 404, { error: '没有这张背景' });
     }
 
     // 4. Projects CRUD + Reflow + Validate + Script Compile
@@ -470,6 +488,7 @@ const server = http.createServer(async (req, res) => {
         height: Number(body.height) || 1080,
         encoder: body.encoder || ttsService.getConfig().exportEncoder || 'auto',
         imageFormat: body.imageFormat || 'mjpeg',
+        quality: body.quality,
       });
       return sendJson(res, 200, resStart);
     }
@@ -479,7 +498,8 @@ const server = http.createServer(async (req, res) => {
       const action = expFrameMatch[2];
       if (action === 'frame') {
         const buf = await readBody(req, 16 * 1024 * 1024);
-        return sendJson(res, 200, await exportService.writeFrame(sid, buf));
+        const frames = Math.max(1, Math.floor(Number(url.searchParams.get('frames'))) || 1);
+        return sendJson(res, 200, await exportService.writeFrame(sid, buf, frames));
       }
       if (action === 'finish') {
         return sendJson(res, 200, await exportService.finishSession(sid));

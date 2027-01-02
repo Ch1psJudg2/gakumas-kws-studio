@@ -1,4 +1,4 @@
-import { parseBeatScript } from './beat-protocol.js?v=20261212-seated-posture-v1';
+import { parseBeatScript } from './beat-protocol.js?v=20270102-polish-v4';
 import { irodoriCaptionPrompt, normalizeIrodoriCaption } from './irodori-tts.js?v=producer-voice-v1';
 import { activateTavernWorldbook, importTavernWorldbook } from './worldbook-scan.js';
 import { TRUNCATED_REPLY_MESSAGE, chatTransport, normalizeTavernSource } from './chat-transport.js?v=20261209-kotone-proto-v1';

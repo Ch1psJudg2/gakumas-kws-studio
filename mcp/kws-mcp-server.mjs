@@ -45,7 +45,7 @@ const TOOLS = [
       properties: {
         section: {
           type: 'string',
-          enum: ['summary', 'idols', 'outfits', 'scenes', 'cues', 'faces', 'bodyMotions', 'faceMotions', 'effects', 'stickers', 'media'],
+          enum: ['summary', 'idols', 'outfits', 'scenes', 'pictures', 'cues', 'faces', 'bodyMotions', 'faceMotions', 'effects', 'stickers', 'media'],
           description: '查询分类，默认 summary',
         },
         idolId: { type: 'string', description: '查询 outfits 时必填，如 fktn / hkne / hski' },
@@ -165,6 +165,8 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
         return reply(filter(idol.costumes, x => `${x.id} ${x.name}`));
       }
       if (section === 'scenes') return reply(filter(cat.scenes, x => `${x.id} ${x.name}`));
+      // 2D backgrounds: `url` is the value of a background of type 2d.
+      if (section === 'pictures') return reply(filter(cat.pictures, x => `${x.id} ${x.name}`));
       if (section === 'cues') return reply(filter(cat.cues, x => x));
       if (section === 'faces') return reply(filter(cat.faces, x => x));
       if (section === 'bodyMotions') return reply(filter(cat.bodyMotions, x => `${x.id} ${x.label} ${x.owner}`).slice(0, 100));

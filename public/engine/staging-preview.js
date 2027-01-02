@@ -2,7 +2,7 @@
 // Does not push, does not replace Beat shots or StageAttentionController.
 
 import * as THREE from 'three';
-import { BeatPlayerApp } from './beat-player.js?v=20261202-profile-bytes';
+import { BeatPlayerApp } from './beat-player.js?v=20270102-polish-v4';
 import { BokehDepthOfField, dofCurve } from './gakumas-bokeh-dof.js';
 import {
     applyFormationPoses,
@@ -22,7 +22,7 @@ import { applyCameraPose } from './scene-free-look.js?v=20261103-camera-lens-v1'
 import { evaluateCameraMotion } from './stage-camera-motion.js?v=20261208-camera-motion-v1';
 import { getFormation } from './stage-formation.js';
 import { rotateSlotOffset } from './stage-map-presets.js?v=20261208-map-editor-v1';
-import { createStagingMapEditor } from './staging-map-editor.js?v=20261208-occlusion-v1';
+import { createStagingMapEditor } from './staging-map-editor.js?v=20270102-polish-v2';
 
 const FG_BLUR_VERTEX = `
 varying vec2 vUv;
