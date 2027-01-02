@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
-import { Camera, Mic, Play, Plus, Trash2, Upload } from 'lucide-react';
+import { Camera, Library, Mic, Play, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { DraftField } from './DraftField';
 import type {
   CatalogData,
   FilterKind,
@@ -8,638 +9,461 @@ import type {
   KwsBeat,
   LayoutKind,
   MediaLibrary,
+  MotionEntry,
   ShotKind,
-  TransitionKind,
 } from '../types/project';
+
+export type InspectorTab = 'line' | 'actors' | 'picture' | 'audio';
+
+const TABS: Array<{ id: InspectorTab; label: string }> = [
+  { id: 'line', label: '对白' },
+  { id: 'actors', label: '角色' },
+  { id: 'picture', label: '画面' },
+  { id: 'audio', label: '音频' },
+];
+
+const FACIAL_EFFECTS = [
+  { id: 'star-eyes', label: '星星眼' },
+  { id: 'no-highlight', label: '无高光眼' },
+  { id: 'tears', label: '眼泪' },
+  { id: 'black-face', label: '黑脸' },
+  { id: 'black-lines', label: '黑线脸' },
+  { id: 'unequal-eyes', label: '>< 眼' },
+];
 
 interface InspectorProps {
   beat: KwsBeat | null;
+  tab: InspectorTab;
+  onTab: (tab: InspectorTab) => void;
   catalog: CatalogData | null;
   media: MediaLibrary | null;
   ttsBusy: boolean;
-  onChangeBeat: (updater: (beat: KwsBeat) => KwsBeat) => void;
-  onSynthesizeLine: (beat: KwsBeat, force?: boolean) => void;
+  // Changes with the same tag that follow closely become one undo step.
+  onChangeBeat: (beatId: string, updater: (beat: KwsBeat) => KwsBeat, tag?: string) => void;
+  onSynthesizeLine: (beatId: string) => void;
   onPreviewAudio: (url: string) => void;
   onUploadMedia: (group: 'backgrounds' | 'props' | 'bgm' | 'sfx', file: File) => Promise<string | null>;
   onCaptureCamera: () => void;
   onResetCamera: () => void;
-  onOpenAssetBrowser: () => void;
+  onOpenLibrary: (kind: 'body' | 'face' | 'sticker') => void;
 }
 
+const Field: React.FC<{ label: string; value?: string; children: React.ReactNode }> = ({ label, value, children }) => (
+  <div className="field">
+    <label>{label}{value && <span>{value}</span>}</label>
+    {children}
+  </div>
+);
+
+const Section: React.FC<{ title: string; action?: React.ReactNode; children: React.ReactNode }> = ({ title, action, children }) => (
+  <section className="inspector-section">
+    <div className="section-title"><span>{title}</span>{action}</div>
+    {children}
+  </section>
+);
+
+// Over a thousand entries per list: kept out of every redraw that does not
+// change the list itself.
+const MotionOptions = React.memo<{ items: MotionEntry[] }>(({ items }) => (
+  <>{items.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}</>
+));
+
+const fileLabel = (path: string) => {
+  const name = path.split('/').pop() || path;
+  try { return decodeURIComponent(name); } catch { return name; }
+};
+
+interface ActorCardProps {
+  actor: KwsActor;
+  index: number;
+  catalog: CatalogData | null;
+  onPatch: (index: number, patch: Partial<KwsActor>) => void;
+  onRemove: (index: number) => void;
+  onOpenLibrary: InspectorProps['onOpenLibrary'];
+}
+
+const ActorCard: React.FC<ActorCardProps> = ({ actor, index, catalog, onPatch, onRemove, onOpenLibrary }) => {
+  const usable = (list: MotionEntry[] | undefined) => (list || []).filter(m => m.owner === 'cmmn' || m.owner === actor.id);
+  const bodies = useMemo(() => usable(catalog?.bodyMotions), [catalog, actor.id]);
+  const faces = useMemo(() => usable(catalog?.faceMotions), [catalog, actor.id]);
+  const idol = catalog?.idols.find(i => i.id === actor.id);
+  const effects = actor.effects || [];
+
+  return (
+    <div className="actor-card">
+      <div className="actor-card-head">
+        <strong>角色 {index + 1}</strong>
+        <label className="switch-label">压暗
+          <input type="checkbox" className="switch" checked={Boolean(actor.dimmed)} onChange={e => onPatch(index, { dimmed: e.target.checked })} />
+        </label>
+        <button className="icon-button" onClick={() => onRemove(index)} title="移除角色"><Trash2 size={13} /></button>
+      </div>
+
+      <div className="field-grid">
+        <Field label="角色">
+          <select
+            className="select"
+            value={actor.id}
+            onChange={e => onPatch(index, { id: e.target.value, kind: e.target.value === 'producer' ? '2d-silhouette' : '3d', costume: 'Default', pose: 'default' })}
+          >
+            {(catalog?.characters || []).filter(c => c.kind !== 'none').map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </Field>
+        <Field label="站位">
+          <select className="select" value={actor.slot} onChange={e => onPatch(index, { slot: e.target.value as KwsActor['slot'] })}>
+            <option value="left">左侧</option>
+            <option value="center">居中</option>
+            <option value="right">右侧</option>
+          </select>
+        </Field>
+      </div>
+
+      {actor.kind === '2d-silhouette' ? (
+        <div className="producer-note"><img src="/presets/producer/p.png" alt="" />制作人立绘（固定黑西装剪影）</div>
+      ) : (
+        <>
+          <div className="field-grid">
+            <Field label="服装">
+              <select className="select" value={actor.costume || 'Default'} onChange={e => onPatch(index, { costume: e.target.value })}>
+                {(idol?.costumes || [{ id: 'Default', name: '默认服装' }]).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </Field>
+            <Field label="视线">
+              <select className="select" value={actor.gaze || 'camera'} onChange={e => onPatch(index, { gaze: e.target.value as GazeKind })}>
+                <option value="camera">看镜头</option>
+                <option value="left">看左侧</option>
+                <option value="right">看右侧</option>
+                <option value="down">低头</option>
+              </select>
+            </Field>
+          </div>
+
+          <Field label="身体动作">
+            <div className="with-button">
+              <select className="select" value={actor.cue || 'idle'} onChange={e => onPatch(index, { cue: e.target.value })}>
+                <optgroup label="快捷动作">{(catalog?.cues || []).map(c => <option key={c} value={c}>{c}</option>)}</optgroup>
+                <optgroup label={`游戏动作库 (${bodies.length})`}><MotionOptions items={bodies} /></optgroup>
+              </select>
+              <button className="icon-button framed" onClick={() => onOpenLibrary('body')} title="在左侧动作库里挑选"><Library size={14} /></button>
+            </div>
+          </Field>
+
+          <Field label="面部表情">
+            <div className="with-button">
+              <select className="select" value={actor.face || 'neutral'} onChange={e => onPatch(index, { face: e.target.value })}>
+                <optgroup label="快捷表情">
+                  {(catalog?.faces || []).map(f => <option key={f} value={f}>{f === 'neutral' ? 'neutral（成套动作用自带表情）' : f}</option>)}
+                </optgroup>
+                <optgroup label={`游戏表情库 (${faces.length})`}><MotionOptions items={faces} /></optgroup>
+              </select>
+              <button className="icon-button framed" onClick={() => onOpenLibrary('face')} title="在左侧表情库里挑选"><Library size={14} /></button>
+            </div>
+          </Field>
+
+          <Field label="表情特效">
+            <div className="chip-row">
+              {FACIAL_EFFECTS.map(effect => {
+                const on = effects.includes(effect.id);
+                return (
+                  <button
+                    key={effect.id}
+                    className={`chip ${on ? 'active' : ''}`}
+                    onClick={() => onPatch(index, { effects: on ? effects.filter(id => id !== effect.id) : [...effects, effect.id] })}
+                  >{effect.label}</button>
+                );
+              })}
+            </div>
+          </Field>
+        </>
+      )}
+    </div>
+  );
+};
+
 const InspectorBase: React.FC<InspectorProps> = ({
-  beat,
-  catalog,
-  media,
-  ttsBusy,
-  onChangeBeat,
-  onSynthesizeLine,
-  onPreviewAudio,
-  onUploadMedia,
-  onCaptureCamera,
-  onResetCamera,
-  onOpenAssetBrowser,
+  beat, tab, onTab, catalog, media, ttsBusy, onChangeBeat, onSynthesizeLine, onPreviewAudio,
+  onUploadMedia, onCaptureCamera, onResetCamera, onOpenLibrary,
 }) => {
-  const idolMap = useMemo(() => new Map((catalog?.idols || []).map(i => [i.id, i])), [catalog]);
   const characters = catalog?.characters || [];
 
   if (!beat) {
-    return (
-      <aside className="right-panel panel">
-        <div className="panel-heading">
-          <div>
-            <span className="eyebrow">INSPECTOR</span>
-            <h2>属性</h2>
-          </div>
-        </div>
-        <div style={{ padding: 14, color: 'var(--muted)' }}>请在左侧选择一段对白。</div>
-      </aside>
-    );
+    return <aside className="right-panel panel"><div className="empty-note">在左侧或时间轴上选择一段对白</div></aside>;
   }
 
-  const speakerChar = characters.find(c => c.id === beat.speaker);
+  const change = (updater: (b: KwsBeat) => KwsBeat, tag?: string) => onChangeBeat(beat.id, updater, tag && `${beat.id}:${tag}`);
+  const set = (patch: Partial<KwsBeat>, tag?: string) => change(b => ({ ...b, ...patch }), tag);
 
-  const updateActor = (index: number, patch: Partial<KwsActor>) => {
-    onChangeBeat(b => ({
-      ...b,
-      manualOverrides: { ...(b.manualOverrides || {}), actors: true },
-      actors: b.actors.map((a, i) => (i === index ? { ...a, ...patch } : a)),
-    }));
-  };
+  const patchActor = (index: number, patch: Partial<KwsActor>) => change(b => ({
+    ...b,
+    manualOverrides: { ...(b.manualOverrides || {}), actors: true },
+    actors: b.actors.map((a, i) => (i === index ? { ...a, ...patch } : a)),
+  }));
 
   const addActor = () => {
-    const usedIds = new Set(beat.actors.map(a => a.id));
-    const nextId = (catalog?.idols || []).find(i => !usedIds.has(i.id))?.id || 'fktn';
-    const nextSlot = beat.actors.length === 0 ? 'center' : beat.actors.length === 1 ? 'right' : 'left';
-    onChangeBeat(b => ({
+    const used = new Set(beat.actors.map(a => a.id));
+    const id = (catalog?.idols || []).find(i => !used.has(i.id))?.id || 'fktn';
+    change(b => ({
       ...b,
       layout: b.actors.length === 1 && b.layout === 'single' ? 'duo' : b.layout,
       actors: [
         ...b.actors,
-        { id: nextId, kind: '3d', slot: nextSlot, costume: 'Default', cue: 'idle', face: 'neutral', effects: [], gaze: 'camera', dimmed: false },
+        { id, kind: '3d', slot: b.actors.length === 0 ? 'center' : b.actors.length === 1 ? 'right' : 'left', costume: 'Default', cue: 'idle', face: 'neutral', effects: [], gaze: 'camera', dimmed: false },
       ],
     }));
   };
 
-  const removeActor = (index: number) => {
-    onChangeBeat(b => ({ ...b, actors: b.actors.filter((_, i) => i !== index) }));
-  };
-
-  const toggleEffect = (actorIndex: number, eff: string) => {
-    const cur = beat.actors[actorIndex]?.effects || [];
-    const next = cur.includes(eff) ? cur.filter(e => e !== eff) : [...cur, eff];
-    updateActor(actorIndex, { effects: next });
-  };
-
-  const handleFileUpload = async (group: 'backgrounds' | 'props' | 'bgm' | 'sfx', e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const upload = async (group: 'backgrounds' | 'props' | 'bgm' | 'sfx', e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
     const url = await onUploadMedia(group, file);
-    e.target.value = '';
+    input.value = '';
     if (!url) return;
-    if (group === 'backgrounds') {
-      onChangeBeat(b => ({ ...b, background: { ...b.background, type: '2d', value: url } }));
-    } else if (group === 'props') {
-      onChangeBeat(b => ({
-        ...b,
-        props: [...(b.props || []), { id: `prop-${Date.now()}`, src: url, x: 0.8, y: 0.34, scale: 0.9, anim: 'pop' }],
-      }));
-    } else if (group === 'bgm') {
-      onChangeBeat(b => ({ ...b, bgm: { action: 'play', file: url, volume: b.bgm?.volume ?? 0.38 } }));
-    } else if (group === 'sfx') {
-      onChangeBeat(b => ({ ...b, sfx: [...(b.sfx || []), { file: url, offsetSec: 0, volume: 0.85 }] }));
-    }
+    if (group === 'backgrounds') change(b => ({ ...b, background: { ...b.background, type: '2d', value: url } }));
+    else if (group === 'props') change(b => ({ ...b, props: [...(b.props || []), { id: `prop-${Date.now()}`, src: url, x: 0.8, y: 0.34, scale: 0.9, anim: 'pop' }] }));
+    else if (group === 'bgm') change(b => ({ ...b, bgm: { action: 'play', file: url, volume: b.bgm?.volume ?? 0.38 } }));
+    else change(b => ({ ...b, sfx: [...(b.sfx || []), { file: url, offsetSec: 0, volume: 0.85 }] }));
   };
+
+  const uploadButton = (group: 'backgrounds' | 'props' | 'bgm' | 'sfx', accept: string, label: string) => (
+    <label className="text-button"><Upload size={12} /> {label}<input type="file" accept={accept} hidden onChange={e => upload(group, e)} /></label>
+  );
+
+  const transitionOn = Boolean(beat.transition && beat.transition !== 'none');
+  const transitionSec = (beat.transitionDurationSec || 0.55) * 2;
+  const is3d = (beat.background?.type || '3d') === '3d';
+  const scene = beat.background?.value || '';
 
   return (
     <aside className="right-panel panel">
-      <div className="panel-heading">
-        <div>
-          <span className="eyebrow">INSPECTOR</span>
-          <h2>属性</h2>
-        </div>
+      <div className="panel-tabs">
+        {TABS.map(t => <button key={t.id} className={t.id === tab ? 'active' : ''} onClick={() => onTab(t.id)}>{t.label}</button>)}
       </div>
 
       <div className="inspector-scroll">
-        {/* GSS Selection Summary Card */}
         <div className="selection-tag">
-          <div>
-            <strong>{beat.speakerDisplayName || speakerChar?.name || beat.speaker}</strong>
-            <small>{beat.id} · {beat.startTime.toFixed(2)}s ~ {(beat.startTime + beat.duration).toFixed(2)}s</small>
-          </div>
-          <span style={{ fontSize: 11, color: 'var(--muted)' }}>{beat.duration.toFixed(2)}s</span>
+          <strong>{beat.speakerDisplayName || characters.find(c => c.id === beat.speaker)?.name || beat.speaker}</strong>
+          <span>{beat.startTime.toFixed(2)}s – {(beat.startTime + beat.duration).toFixed(2)}s</span>
         </div>
 
-        {/* Section 1: Dialogue & Irodori-TTS */}
-        <div className="inspector-section">
-          <div className="section-title">
-            <span>对白与 Irodori 配音</span>
-            <div style={{ display: 'flex', gap: 4 }}>
-              <button className="text-button" disabled={ttsBusy} onClick={() => onSynthesizeLine(beat, true)}>
-                <Mic size={12} /> {ttsBusy ? '合成中' : '重录本句'}
-              </button>
-              {beat.voice?.audioUrl && (
-                <button className="text-button" onClick={() => onPreviewAudio(beat.voice!.audioUrl!)}>
-                  <Play size={12} /> 试听
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="field-grid">
-            <div className="field">
-              <label>说话人</label>
-              <select
-                className="select"
-                value={beat.speaker}
-                onChange={e => {
-                  const nextSpeaker = e.target.value;
-                  const ch = characters.find(c => c.id === nextSpeaker);
-                  onChangeBeat(b => ({
-                    ...b,
-                    speaker: nextSpeaker,
-                    irodoriCaption: b.irodoriCaption || ch?.defaultCaption || '',
-                  }));
-                }}
-              >
-                {characters.map(c => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label>显示名覆盖</label>
-              <input
-                className="input"
-                placeholder="如：？？？"
-                value={beat.speakerDisplayName || ''}
-                onChange={e => onChangeBeat(b => ({ ...b, speakerDisplayName: e.target.value }))}
-              />
-            </div>
-          </div>
-
-          <div className="field">
-            <label>中文字幕</label>
-            <textarea
-              className="textarea"
-              value={beat.text}
-              onChange={e => onChangeBeat(b => ({ ...b, text: e.target.value }))}
-            />
-          </div>
-
-          <div className="field">
-            <label>日语配音台词 (TTS)</label>
-            <textarea
-              className="textarea"
-              value={beat.ttsText}
-              onChange={e => onChangeBeat(b => ({ ...b, ttsText: e.target.value }))}
-              placeholder="输入自然日语台词..."
-            />
-          </div>
-
-          <div className="field">
-            <label>Irodori 语气描述 (Caption)</label>
-            <input
-              className="input"
-              value={beat.irodoriCaption}
-              onChange={e => onChangeBeat(b => ({ ...b, irodoriCaption: e.target.value }))}
-              placeholder="例：少し照れながら、優しく話す。"
-            />
-          </div>
-
-          <div className="field-grid">
-            <div className="field">
-              <label>句尾留白 (秒)</label>
-              <input
-                className="input"
-                type="number"
-                step="0.05"
-                min="0"
-                max="5"
-                value={beat.pauseAfterSec}
-                onChange={e => onChangeBeat(b => ({ ...b, pauseAfterSec: Math.max(0, Number(e.target.value) || 0) }))}
-              />
-            </div>
-            <div className="field">
-              <label>锁定时长 (留空自动)</label>
-              <input
-                className="input"
-                type="number"
-                step="0.1"
-                min="0.3"
-                placeholder={`${beat.duration.toFixed(2)}s`}
-                value={beat.manualDurationSec ?? ''}
-                onChange={e => {
-                  const val = e.target.value.trim();
-                  onChangeBeat(b => ({
-                    ...b,
-                    manualDurationSec: val ? Math.max(0.3, Number(val) || 1) : null,
-                    manualOverrides: { ...(b.manualOverrides || {}), duration: Boolean(val) },
-                  }));
-                }}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Section 2: Framing & Actors (Real VMD Body & Face) */}
-        <div className="inspector-section">
-          <div className="section-title">
-            <span>构图、角色与真实动作</span>
-            <button className="text-button" onClick={onOpenAssetBrowser}>
-              打开动作库…
-            </button>
-          </div>
-
-          <div className="field-grid">
-            <div className="field">
-              <label>构图方式</label>
-              <select
-                className="select"
-                value={beat.layout}
-                onChange={e => onChangeBeat(b => ({ ...b, layout: e.target.value as LayoutKind }))}
-              >
-                <option value="single">单人居中</option>
-                <option value="duo">双人同框</option>
-                <option value="split">双人分屏</option>
-                <option value="trio">三人同框</option>
-                <option value="empty">纯空镜</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>景别</label>
-              <select
-                className="select"
-                value={beat.shot}
-                onChange={e => onChangeBeat(b => ({ ...b, shot: e.target.value as ShotKind }))}
-              >
-                <option value="wide">远景 (wide)</option>
-                <option value="medium">腰部以上 (medium)</option>
-                <option value="bust">胸像近景 (bust)</option>
-                <option value="close">面部特写 (close)</option>
-                <option value="reaction">反应镜头 (reaction)</option>
-              </select>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
-            <button className="text-button" onClick={onCaptureCamera}><Camera size={12} /> 记录当前机位</button>
-            {beat.customCamera && (
-              <button className="text-button" onClick={onResetCamera}>恢复预设机位</button>
-            )}
-          </div>
-
-          {beat.actors.map((actor, idx) => {
-            const idolInfo = idolMap.get(actor.id);
-            const bodyList = (catalog?.bodyMotions || []).filter(m => m.owner === 'cmmn' || m.owner === actor.id);
-            const faceList = (catalog?.faceMotions || []).filter(m => m.owner === 'cmmn' || m.owner === actor.id);
-
-            return (
-              <div key={`${actor.id}-${idx}`} className="actor-card">
-                <div className="actor-card-head">
-                  <strong style={{ fontSize: 11.5 }}>角色 #{idx + 1}</strong>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10.5, color: 'var(--muted)' }}>
-                      <input
-                        type="checkbox"
-                        checked={Boolean(actor.dimmed)}
-                        onChange={e => updateActor(idx, { dimmed: e.target.checked })}
-                      />
-                      压暗
-                    </label>
-                    <button className="icon-button" onClick={() => removeActor(idx)} title="移除角色">
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="field-grid">
-                  <div className="field">
-                    <label>角色</label>
-                    <select
-                      className="select"
-                      value={actor.id}
-                      onChange={e => {
-                        const id = e.target.value;
-                        const isP = id === 'producer';
-                        updateActor(idx, { id, kind: isP ? '2d-silhouette' : '3d', costume: 'Default', pose: 'default' });
-                      }}
-                    >
-                      {characters.filter(c => c.kind !== 'none').map(c => (
-                        <option key={c.id} value={c.id}>{c.name}{idolMap.get(c.id)?.local ? ' [本地]' : ''}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>站位</label>
-                    <select
-                      className="select"
-                      value={actor.slot}
-                      onChange={e => updateActor(idx, { slot: e.target.value as KwsActor['slot'] })}
-                    >
-                      <option value="center">居中</option>
-                      <option value="left">左侧</option>
-                      <option value="right">右侧</option>
-                    </select>
-                  </div>
-                </div>
-
-                {actor.kind === '2d-silhouette' ? (
-                  <div
-                    className="field"
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+        {tab === 'line' && (
+          <>
+            <Section title="台词">
+              <div className="field-grid">
+                <Field label="说话人">
+                  <select
+                    className="select"
+                    value={beat.speaker}
+                    onChange={e => {
+                      const speaker = e.target.value;
+                      const caption = characters.find(c => c.id === speaker)?.defaultCaption || '';
+                      change(b => ({ ...b, speaker, irodoriCaption: b.irodoriCaption || caption }));
+                    }}
                   >
-                    <img
-                      src="/presets/producer/p.png"
-                      alt="P 立绘"
-                      style={{
-                        height: 36,
-                        width: 'auto',
-                        objectFit: 'contain',
-                        borderRadius: 4,
-                        border: '1px solid var(--border)',
-                        background: 'rgba(255,255,255,0.06)',
-                        padding: 2,
-                      }}
-                    />
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>制作人立绘（固定黑西装剪影）</span>
-                  </div>
-                ) : (
-                  <>
-                    <div className="field-grid">
-                      <div className="field">
-                        <label>服装</label>
-                        <select
-                          className="select"
-                          value={actor.costume || 'Default'}
-                          onChange={e => updateActor(idx, { costume: e.target.value })}
-                        >
-                          {(idolInfo?.costumes || [{ id: 'Default', name: '默认服装' }]).map(c => (
-                            <option key={c.id} value={c.id}>{c.name}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="field">
-                        <label>视线目标</label>
-                        <select
-                          className="select"
-                          value={actor.gaze || 'camera'}
-                          onChange={e => updateActor(idx, { gaze: e.target.value as GazeKind })}
-                        >
-                          <option value="camera">看向镜头</option>
-                          <option value="left">看向左侧</option>
-                          <option value="right">看向右侧</option>
-                          <option value="down">低头思索</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="field">
-                      <label>身体动作 (真实 VMD 动作)</label>
-                      <select
-                        className="select"
-                        value={actor.cue || 'idle'}
-                        onChange={e => updateActor(idx, { cue: e.target.value })}
-                      >
-                        <optgroup label="快捷语义动作">
-                          {(catalog?.cues || []).map(c => (
-                            <option key={`q-${c}`} value={c}>{c}</option>
-                          ))}
-                        </optgroup>
-                        <optgroup label={`真实游戏动作库 (${bodyList.length})`}>
-                          {bodyList.map(m => (
-                            <option key={m.id} value={m.id}>{m.label}</option>
-                          ))}
-                        </optgroup>
-                      </select>
-                    </div>
-
-                    <div className="field">
-                      <label>面部表情 (真实 VMD 表情)</label>
-                      <select
-                        className="select"
-                        value={actor.face || 'neutral'}
-                        onChange={e => updateActor(idx, { face: e.target.value })}
-                      >
-                        <optgroup label="快捷语义表情">
-                          {(catalog?.faces || []).map(f => (
-                            <option key={`f-${f}`} value={f}>{f}</option>
-                          ))}
-                        </optgroup>
-                        <optgroup label={`真实游戏表情库 (${faceList.length})`}>
-                          {faceList.map(m => (
-                            <option key={m.id} value={m.id}>{m.label}</option>
-                          ))}
-                        </optgroup>
-                      </select>
-                    </div>
-
-                    <div className="field">
-                      <label>原版表情特效</label>
-                      <div className="chip-row">
-                        {[
-                          { id: 'star-eyes', label: '星星眼' },
-                          { id: 'no-highlight', label: '无高光眼' },
-                          { id: 'tears', label: '眼泪' },
-                          { id: 'black-lines', label: '黑线脸' },
-                          { id: 'unequal-eyes', label: '>< 眼' },
-                        ].map(ef => (
-                          <button
-                            key={ef.id}
-                            type="button"
-                            className={`chip ${(actor.effects || []).includes(ef.id) ? 'active' : ''}`}
-                            onClick={() => toggleEffect(idx, ef.id)}
-                          >
-                            {ef.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </>
-                )}
+                    {characters.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                </Field>
+                <Field label="显示名">
+                  <DraftField key={`${beat.id}-name`} placeholder="默认用角色名" value={beat.speakerDisplayName || ''} onCommit={v => set({ speakerDisplayName: v })} />
+                </Field>
               </div>
-            );
-          })}
+              <Field label="中文字幕">
+                <DraftField key={`${beat.id}-text`} multiline value={beat.text} onCommit={v => set({ text: v })} />
+              </Field>
+            </Section>
 
-          <button className="add-dashed" onClick={addActor}>
-            <Plus size={11} style={{ verticalAlign: 'middle', marginRight: 4 }} />添加出场角色
-          </button>
-        </div>
-
-        {/* Section 3: Scene, Props, Transitions & Audio */}
-        <div className="inspector-section">
-          <div className="section-title">
-            <span>场景、转场与音频</span>
-            <label className="text-button" style={{ cursor: 'pointer' }}>
-              <Upload size={11} /> 上传2D图
-              <input type="file" accept="image/*" hidden onChange={e => handleFileUpload('backgrounds', e)} />
-            </label>
-          </div>
-
-          <div className="field-grid">
-            <div className="field">
-              <label>背景模式</label>
-              <select
-                className="select"
-                value={beat.background?.type || '3d'}
-                onChange={e => onChangeBeat(b => ({
-                  ...b,
-                  background: { ...b.background, type: e.target.value as '3d' | '2d', value: '' },
-                }))}
-              >
-                <option value="3d">3D 游戏场景</option>
-                <option value="2d">2D 背景图片</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>场景选择</label>
-              {beat.background?.type === '3d' ? (
-                <select
-                  className="select"
-                  value={beat.background?.value || ''}
-                  onChange={e => onChangeBeat(b => ({ ...b, background: { type: '3d', value: e.target.value } }))}
-                >
-                  <option value="">（无 3D 场景）</option>
-                  {beat.background?.value && !(catalog?.scenes || []).some(s => s.id === beat.background?.value) && (
-                    <option value={beat.background.value}>{beat.background.value}</option>
-                  )}
-                  {(catalog?.scenes || []).filter(s => s.kind === '3d').map(s => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-              ) : (
-                <select
-                  className="select"
-                  value={beat.background?.value || ''}
-                  onChange={e => onChangeBeat(b => ({ ...b, background: { ...b.background, type: '2d', value: e.target.value } }))}
-                >
-                  <option value="">（默认渐变底）</option>
-                  {(media?.backgrounds || []).map(bg => (
-                    <option key={bg.url} value={bg.url}>{bg.name}</option>
-                  ))}
-                </select>
-              )}
-            </div>
-          </div>
-
-          <div className="field-grid">
-            <div className="field">
-              <label>入场转场</label>
-              <select
-                className="select"
-                value={beat.transition || 'none'}
-                onChange={e => onChangeBeat(b => ({ ...b, transition: e.target.value as TransitionKind }))}
-              >
-                <option value="none">硬切</option>
-                <option value="fade">淡入淡出</option>
-                <option value="clock">时钟转场</option>
-                <option value="wipe">三色条扫屏</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>画面滤镜</label>
-              <select
-                className="select"
-                value={beat.filter || 'none'}
-                onChange={e => onChangeBeat(b => ({ ...b, filter: e.target.value as FilterKind }))}
-              >
-                <option value="none">正常</option>
-                <option value="thought-vignette">心理暗角</option>
-                <option value="memory-bw">回忆黑白</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="field">
-            <label>叠加贴纸 / 道具 ({beat.props?.length || 0})</label>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <select
-                className="select"
-                value=""
-                onChange={e => {
-                  if (!e.target.value) return;
-                  const src = e.target.value;
-                  onChangeBeat(b => ({
-                    ...b,
-                    props: [...(b.props || []), { id: `stk-${Date.now()}`, src, x: 0.82, y: 0.30, scale: 0.78, anim: 'pop' }],
-                  }));
-                }}
-              >
-                <option value="">+ 添加贴纸或道具...</option>
-                {(catalog?.stickers || []).map(st => <option key={st.url} value={st.url}>{st.name}</option>)}
-                {(media?.props || []).map(pr => <option key={pr.url} value={pr.url}>[上传] {pr.name}</option>)}
-              </select>
-              <label className="top-button" style={{ height: 28, cursor: 'pointer' }}>
-                <Upload size={11} />
-                <input type="file" accept="image/*" hidden onChange={e => handleFileUpload('props', e)} />
-              </label>
-            </div>
-            {(beat.props || []).map((pr, idx) => (
-              <div key={pr.id} style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 11 }}>
-                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--muted)' }}>
-                  {decodeURIComponent(pr.src.split('/').pop() || pr.src)}
+            <Section
+              title="配音"
+              action={
+                <span className="section-actions">
+                  {beat.voice?.audioUrl && <button className="text-button" onClick={() => onPreviewAudio(beat.voice!.audioUrl!)}><Play size={12} /> 试听</button>}
+                  <button className="text-button" disabled={ttsBusy} onClick={() => onSynthesizeLine(beat.id)}><Mic size={12} /> {ttsBusy ? '合成中' : '重录本句'}</button>
                 </span>
-                <input
-                  type="range"
-                  min="0.1"
-                  max="0.9"
-                  step="0.02"
-                  value={pr.x}
-                  style={{ width: 62 }}
-                  title="水平位置"
-                  onChange={e => {
-                    const x = Number(e.target.value);
-                    onChangeBeat(b => ({ ...b, props: b.props.map((p, i) => (i === idx ? { ...p, x } : p)) }));
-                  }}
+              }
+            >
+              <Field label="日语台词">
+                <DraftField key={`${beat.id}-tts`} multiline value={beat.ttsText} placeholder="自然日语台词" onCommit={v => set({ ttsText: v })} />
+              </Field>
+              <Field label="语气描述">
+                <DraftField key={`${beat.id}-caption`} value={beat.irodoriCaption} placeholder="例：少し照れながら、優しく話す。" onCommit={v => set({ irodoriCaption: v })} />
+              </Field>
+            </Section>
+
+            <Section title="时长">
+              <div className="field-grid">
+                <Field label="句尾留白（秒）">
+                  <input
+                    className="input" type="number" step="0.05" min="0" max="5" value={beat.pauseAfterSec}
+                    onChange={e => set({ pauseAfterSec: Math.max(0, Number(e.target.value) || 0) }, 'pause')}
+                  />
+                </Field>
+                <Field label="锁定时长（秒）">
+                  <input
+                    className="input" type="number" step="0.1" min="0.3" placeholder={`自动 ${beat.duration.toFixed(2)}`} value={beat.manualDurationSec ?? ''}
+                    onChange={e => {
+                      const text = e.target.value.trim();
+                      change(b => ({
+                        ...b,
+                        manualDurationSec: text ? Math.max(0.3, Number(text) || 1) : null,
+                        manualOverrides: { ...(b.manualOverrides || {}), duration: Boolean(text) },
+                      }), 'duration');
+                    }}
+                  />
+                </Field>
+              </div>
+            </Section>
+          </>
+        )}
+
+        {tab === 'actors' && (
+          <>
+            <Section title="构图">
+              <div className="field-grid">
+                <Field label="构图方式">
+                  <select className="select" value={beat.layout} onChange={e => set({ layout: e.target.value as LayoutKind })}>
+                    <option value="single">单人居中</option>
+                    <option value="duo">双人同框</option>
+                    <option value="split">双人分屏</option>
+                    <option value="trio">三人同框</option>
+                    <option value="empty">空镜</option>
+                  </select>
+                </Field>
+                <Field label="景别">
+                  <select className="select" value={beat.shot} onChange={e => set({ shot: e.target.value as ShotKind })}>
+                    <option value="wide">远景</option>
+                    <option value="medium">腰部以上</option>
+                    <option value="bust">胸像近景</option>
+                    <option value="close">面部特写</option>
+                    <option value="reaction">反应镜头</option>
+                  </select>
+                </Field>
+              </div>
+              <div className="section-actions">
+                <button className="text-button" onClick={onCaptureCamera}><Camera size={12} /> 记录当前机位</button>
+                {beat.customCamera && <button className="text-button" onClick={onResetCamera}><RotateCcw size={12} /> 恢复预设机位</button>}
+              </div>
+            </Section>
+            <Section title="出场角色">
+              {beat.actors.map((actor, index) => (
+                <ActorCard
+                  key={`${beat.id}-${index}`}
+                  actor={actor}
+                  index={index}
+                  catalog={catalog}
+                  onPatch={patchActor}
+                  onRemove={i => change(b => ({ ...b, actors: b.actors.filter((_, k) => k !== i) }))}
+                  onOpenLibrary={onOpenLibrary}
                 />
-                <button
-                  className="icon-button"
-                  onClick={() => onChangeBeat(b => ({ ...b, props: b.props.filter((_, i) => i !== idx) }))}
-                >
-                  <Trash2 size={11} />
-                </button>
-              </div>
-            ))}
-          </div>
+              ))}
+              <button className="add-dashed" onClick={addActor}><Plus size={12} /> 添加角色</button>
+            </Section>
+          </>
+        )}
 
-          <div className="field-grid">
-            <div className="field">
-              <label>BGM 控制</label>
-              <select
-                className="select"
-                value={beat.bgm?.action || 'keep'}
-                onChange={e => onChangeBeat(b => ({ ...b, bgm: { ...b.bgm, action: e.target.value as 'keep' | 'play' | 'stop' } }))}
-              >
-                <option value="keep">延续 BGM</option>
-                <option value="play">播放 / 切换</option>
-                <option value="stop">停止 BGM</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>上传 BGM / 音效</label>
-              <div style={{ display: 'flex', gap: 4 }}>
-                <label className="top-button" style={{ flex: 1, justifyContent: 'center', cursor: 'pointer' }}>
-                  BGM<input type="file" accept="audio/*" hidden onChange={e => handleFileUpload('bgm', e)} />
-                </label>
-                <label className="top-button" style={{ flex: 1, justifyContent: 'center', cursor: 'pointer' }}>
-                  SFX<input type="file" accept="audio/*" hidden onChange={e => handleFileUpload('sfx', e)} />
-                </label>
-              </div>
-            </div>
-          </div>
+        {tab === 'picture' && (
+          <>
+            <Section
+              title="彩条转场"
+              action={<input type="checkbox" className="switch" checked={transitionOn} onChange={e => set({ transition: e.target.checked ? 'stripes' : 'none' })} title="在这一句开头加入转场" />}
+            >
+              {transitionOn ? (
+                <Field label="转场时长" value={`${transitionSec.toFixed(1)}s`}>
+                  <input
+                    type="range" min="0.6" max="2" step="0.1" value={transitionSec}
+                    onChange={e => set({ transitionDurationSec: Number(e.target.value) / 2 }, 'transition')}
+                  />
+                </Field>
+              ) : <p className="hint">关闭时与上一句直接硬切</p>}
+            </Section>
 
-          {beat.bgm?.action === 'play' && (
-            <div className="field">
-              <select
-                className="select"
-                value={beat.bgm?.file || ''}
-                onChange={e => onChangeBeat(b => ({ ...b, bgm: { ...b.bgm, file: e.target.value } }))}
-              >
-                <option value="">选择 BGM 文件...</option>
-                {(media?.bgm || []).map(m => <option key={m.url} value={m.url}>{m.name}</option>)}
-              </select>
-            </div>
-          )}
-        </div>
+            <Section title="背景" action={uploadButton('backgrounds', 'image/*', '上传图片')}>
+              <div className="segmented">
+                <button className={is3d ? 'active' : ''} onClick={() => { if (!is3d) set({ background: { ...beat.background, type: '3d', value: '' } }); }}>3D 场景</button>
+                <button className={is3d ? '' : 'active'} onClick={() => { if (is3d) set({ background: { ...beat.background, type: '2d', value: '' } }); }}>2D 图片</button>
+              </div>
+              <Field label={is3d ? '场景' : '图片'}>
+                <select className="select" value={scene} onChange={e => set({ background: { ...beat.background, type: is3d ? '3d' : '2d', value: e.target.value } })}>
+                  <option value="">{is3d ? '无场景' : '默认渐变底'}</option>
+                  {is3d && scene && !(catalog?.scenes || []).some(s => s.id === scene) && <option value={scene}>{scene}</option>}
+                  {is3d
+                    ? (catalog?.scenes || []).filter(s => s.kind === '3d').map(s => <option key={s.id} value={s.id}>{s.name}</option>)
+                    : (media?.backgrounds || []).map(bg => <option key={bg.url} value={bg.url}>{bg.name}</option>)}
+                </select>
+              </Field>
+            </Section>
+
+            <Section title="滤镜">
+              <div className="segmented">
+                {([['none', '正常'], ['thought-vignette', '内心独白'], ['memory-bw', '回忆黑白']] as Array<[FilterKind, string]>).map(([id, label]) => (
+                  <button key={id} className={(beat.filter || 'none') === id ? 'active' : ''} onClick={() => set({ filter: id })}>{label}</button>
+                ))}
+              </div>
+            </Section>
+
+            <Section
+              title="贴纸与道具"
+              action={
+                <span className="section-actions">
+                  <button className="text-button" onClick={() => onOpenLibrary('sticker')}><Library size={12} /> 贴纸库</button>
+                  {uploadButton('props', 'image/*', '上传')}
+                </span>
+              }
+            >
+              {(beat.props || []).map((prop, index) => {
+                const patch = (next: Partial<typeof prop>, tag: string) =>
+                  change(b => ({ ...b, props: b.props.map((p, i) => (i === index ? { ...p, ...next } : p)) }), `${prop.id}-${tag}`);
+                return (
+                  <div key={prop.id} className="prop-card">
+                    <div className="prop-head">
+                      <img src={prop.src} alt="" />
+                      <span>{fileLabel(prop.src)}</span>
+                      <button className="icon-button" onClick={() => change(b => ({ ...b, props: b.props.filter((_, i) => i !== index) }))} title="移除"><Trash2 size={13} /></button>
+                    </div>
+                    <label>水平<input type="range" min="0.05" max="0.95" step="0.01" value={prop.x} onChange={e => patch({ x: Number(e.target.value) }, 'x')} /></label>
+                    <label>垂直<input type="range" min="0.05" max="0.95" step="0.01" value={prop.y} onChange={e => patch({ y: Number(e.target.value) }, 'y')} /></label>
+                    <label>大小<input type="range" min="0.2" max="2.5" step="0.05" value={prop.scale} onChange={e => patch({ scale: Number(e.target.value) }, 'scale')} /></label>
+                  </div>
+                );
+              })}
+              {!beat.props?.length && <p className="hint">还没有贴纸，从左侧贴纸库点一下就会加进来</p>}
+            </Section>
+          </>
+        )}
+
+        {tab === 'audio' && (
+          <>
+            <Section title="背景音乐" action={uploadButton('bgm', 'audio/*', '上传')}>
+              <div className="segmented">
+                {([['keep', '延续'], ['play', '播放'], ['stop', '停止']] as Array<[KwsBeat['bgm']['action'], string]>).map(([id, label]) => (
+                  <button key={id} className={(beat.bgm?.action || 'keep') === id ? 'active' : ''} onClick={() => set({ bgm: { ...beat.bgm, action: id } })}>{label}</button>
+                ))}
+              </div>
+              {beat.bgm?.action === 'play' && (
+                <>
+                  <Field label="音乐">
+                    <select className="select" value={beat.bgm.file || ''} onChange={e => set({ bgm: { ...beat.bgm, file: e.target.value } })}>
+                      <option value="">选择音乐…</option>
+                      {(media?.bgm || []).map(m => <option key={m.url} value={m.url}>{m.name}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="音量" value={`${Math.round((beat.bgm.volume ?? 0.35) * 100)}%`}>
+                    <input type="range" min="0" max="1" step="0.01" value={beat.bgm.volume ?? 0.35} onChange={e => set({ bgm: { ...beat.bgm, volume: Number(e.target.value) } }, 'bgm-volume')} />
+                  </Field>
+                </>
+              )}
+            </Section>
+            <Section title="音效" action={uploadButton('sfx', 'audio/*', '上传')}>
+              {(beat.sfx || []).map((sfx, index) => (
+                <div key={`${sfx.file}-${index}`} className="prop-head">
+                  <button className="icon-button" onClick={() => onPreviewAudio(sfx.file)} title="试听"><Play size={13} /></button>
+                  <span>{fileLabel(sfx.file)}</span>
+                  <button className="icon-button" onClick={() => change(b => ({ ...b, sfx: b.sfx.filter((_, i) => i !== index) }))} title="移除"><Trash2 size={13} /></button>
+                </div>
+              ))}
+              <p className="hint">转场音效会跟着彩条转场自动播放，不用另外添加</p>
+            </Section>
+          </>
+        )}
       </div>
     </aside>
   );

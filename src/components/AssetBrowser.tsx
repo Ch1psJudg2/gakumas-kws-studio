@@ -1,106 +1,96 @@
-import React, { useMemo, useState } from 'react';
-import type { CatalogData, KwsBeat, MotionEntry } from '../types/project';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { Search } from 'lucide-react';
+import type { CatalogData, KwsActor } from '../types/project';
+
+export type AssetKind = 'body' | 'face' | 'sticker';
 
 interface AssetBrowserProps {
+  kind: AssetKind;
   catalog: CatalogData | null;
-  selectedBeat: KwsBeat | null;
-  onApplyBodyMotion: (motionId: string) => void;
-  onApplyFaceMotion: (faceId: string) => void;
-  onAddSticker: (url: string) => void;
+  actors: KwsActor[];
+  onApply: (kind: AssetKind, value: string, actorIndex: number) => void;
 }
 
-const AssetBrowserBase: React.FC<AssetBrowserProps> = ({
-  catalog,
-  selectedBeat,
-  onApplyBodyMotion,
-  onApplyFaceMotion,
-  onAddSticker,
-}) => {
-  const [kind, setKind] = useState<'body' | 'face' | 'sticker'>('body');
+const PAGE = 120;
+
+const AssetBrowserBase: React.FC<AssetBrowserProps> = ({ kind, catalog, actors, onApply }) => {
   const [ownerFilter, setOwnerFilter] = useState<'auto' | 'all' | 'cmmn'>('auto');
   const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(PAGE);
+  const [target, setTarget] = useState(-1);
+  const query = useDeferredValue(search.trim().toLowerCase());
 
-  const activeActorId = selectedBeat?.actors.find(a => a.kind === '3d')?.id || '';
+  const stageActors = actors.map((actor, index) => ({ actor, index })).filter(({ actor }) => actor.kind === '3d');
+  const active = stageActors.find(entry => entry.index === target) || stageActors[0];
+  const activeId = active?.actor.id || '';
+  const current = kind === 'body' ? active?.actor.cue : active?.actor.face;
+  const nameOf = (id: string) => catalog?.characters.find(c => c.id === id)?.name || id;
+
+  useEffect(() => setLimit(PAGE), [kind, ownerFilter, query, activeId]);
 
   const items = useMemo(() => {
-    const q = search.trim().toLowerCase();
     if (kind === 'sticker') {
       return (catalog?.stickers || [])
-        .filter(s => !q || s.name.toLowerCase().includes(q))
-        .slice(0, 120);
+        .filter(s => !query || s.name.toLowerCase().includes(query))
+        .map(s => ({ value: s.url, label: s.name, note: '', url: s.url }));
     }
-
-    const list: MotionEntry[] = kind === 'body' ? (catalog?.bodyMotions || []) : (catalog?.faceMotions || []);
-    return list
+    return ((kind === 'body' ? catalog?.bodyMotions : catalog?.faceMotions) || [])
       .filter(m => {
         if (ownerFilter === 'cmmn' && m.owner !== 'cmmn') return false;
-        if (ownerFilter === 'auto' && activeActorId && m.owner !== 'cmmn' && m.owner !== activeActorId) return false;
-        if (q && !`${m.label} ${m.id} ${m.owner}`.toLowerCase().includes(q)) return false;
-        return true;
+        if (ownerFilter === 'auto' && activeId && m.owner !== 'cmmn' && m.owner !== activeId) return false;
+        return !query || `${m.label} ${m.id} ${m.owner}`.toLowerCase().includes(query);
       })
-      .slice(0, 160);
-  }, [catalog, kind, ownerFilter, search, activeActorId]);
+      .map(m => ({ value: m.id, label: m.label, note: m.owner === 'cmmn' ? '通用' : '专属', url: '' }));
+  }, [catalog, kind, ownerFilter, query, activeId]);
 
   return (
-    <div className="asset-browser">
-      <div className="asset-filter-bar">
-        <select value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
-          <option value="body">真实身体动作 ({catalog?.bodyMotions?.length || 0})</option>
-          <option value="face">真实面部表情 ({catalog?.faceMotions?.length || 0})</option>
-          <option value="sticker">表情贴纸 ({catalog?.stickers?.length || 0})</option>
-        </select>
-
+    <>
+      <div className="library-bar">
+        <label className="search-box">
+          <Search size={14} />
+          <input
+            placeholder={kind === 'sticker' ? '搜索贴纸' : '搜索名称或编号，如：吃惊、思考'}
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+          />
+        </label>
         {kind !== 'sticker' && (
-          <select value={ownerFilter} onChange={e => setOwnerFilter(e.target.value as typeof ownerFilter)}>
-            <option value="auto">当前角色可用{activeActorId ? ` (${activeActorId}+通用)` : ''}</option>
-            <option value="cmmn">仅通用动作</option>
-            <option value="all">全部角色库</option>
+          <select className="select compact" value={ownerFilter} onChange={e => setOwnerFilter(e.target.value as typeof ownerFilter)}>
+            <option value="auto">当前角色可用</option>
+            <option value="cmmn">仅通用</option>
+            <option value="all">全部角色</option>
           </select>
         )}
-
-        <input
-          style={{ flex: 1, minWidth: 160 }}
-          placeholder="搜索中文名称或编号（如：高兴 / 吃惊 / 眯眼 / 思考 / 坐）..."
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-        />
-
-        <span style={{ color: 'var(--muted)', fontSize: 10.5 }}>
-          点击即应用到当前句（显示前 {items.length} 项）
-        </span>
       </div>
 
-      <div className="asset-grid">
-        {kind === 'sticker'
-          ? (items as Array<{ name: string; url: string }>).map(st => (
-              <button
-                key={st.url}
-                type="button"
-                className="asset-item"
-                onClick={() => onAddSticker(st.url)}
-                title="点击叠加到当前画面"
-              >
-                <strong>{st.name}</strong>
-                <small>表情贴纸 · 点击叠加</small>
-              </button>
-            ))
-          : (items as MotionEntry[]).map(m => (
-              <button
-                key={m.id}
-                type="button"
-                className="asset-item"
-                onClick={() => (kind === 'body' ? onApplyBodyMotion(m.id) : onApplyFaceMotion(m.id))}
-                title={m.id}
-              >
-                <strong>{m.label}</strong>
-                <small>
-                  {m.local ? '本地包 · ' : ''}
-                  {m.owner} · {m.id}
-                </small>
-              </button>
-            ))}
+      {kind !== 'sticker' && stageActors.length > 1 && (
+        <div className="segmented in-library">
+          {stageActors.map(({ actor, index }) => (
+            <button key={index} className={index === active?.index ? 'active' : ''} onClick={() => setTarget(index)}>{nameOf(actor.id)}</button>
+          ))}
+        </div>
+      )}
+
+      <div className={`asset-grid ${kind === 'sticker' ? 'pictures' : ''}`}>
+        {items.slice(0, limit).map(item => (
+          <button
+            key={item.value}
+            className={`asset-item ${kind !== 'sticker' && item.value === current ? 'active' : ''}`}
+            disabled={kind !== 'sticker' && !active}
+            onClick={() => onApply(kind, item.value, active?.index ?? 0)}
+            title={kind === 'sticker' ? `添加到当前画面：${item.label}` : item.value}
+          >
+            {item.url && <img src={item.url} alt="" loading="lazy" />}
+            <strong>{item.label}</strong>
+            {item.note && <small>{item.note}</small>}
+          </button>
+        ))}
+        {items.length > limit && (
+          <button className="add-dashed" onClick={() => setLimit(limit + PAGE)}>再显示 {Math.min(PAGE, items.length - limit)} 项（共 {items.length}）</button>
+        )}
+        {!items.length && <div className="empty-note">没有匹配的素材</div>}
       </div>
-    </div>
+    </>
   );
 };
 

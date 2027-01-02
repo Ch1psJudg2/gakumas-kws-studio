@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { TRANSITION_SOUND, transitionSounds } from '../shared/transition.mjs';
 
 const execFileAsync = promisify(execFile);
 const STUDIO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -249,7 +250,12 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
       }
       flushBgm(totalDur);
 
-      if (audioClips.length === 0) {
+      // 4. Transition sound: one input, repeated at every transition
+      const soundTimes = transitionSounds(beats);
+      const soundFile = path.join(STUDIO_ROOT, 'public', ...TRANSITION_SOUND.url.split('/').filter(Boolean));
+      const withSounds = soundTimes.length > 0 && fs.existsSync(soundFile);
+
+      if (audioClips.length === 0 && !withSounds) {
         // Add silent stereo AAC track so Bilibili/players always see valid A+V MP4
         await execFileAsync(session.ffmpegPath, [
           '-y',
@@ -287,8 +293,19 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
           mixLabels.push(`[${label}]`);
         });
 
+        if (withSounds) {
+          muxArgs.push('-i', soundFile);
+          const split = soundTimes.map((_, i) => `[s${i}]`).join('');
+          filterParts.push(`[${limited.length + 1}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${TRANSITION_SOUND.volume},asplit=${soundTimes.length}${split}`);
+          soundTimes.forEach(({ time }, i) => {
+            const delayMs = Math.max(0, Math.round(time * 1000));
+            filterParts.push(`[s${i}]adelay=${delayMs}|${delayMs}[t${i}]`);
+            mixLabels.push(`[t${i}]`);
+          });
+        }
+
         filterParts.push(
-          `${mixLabels.join('')}amix=inputs=${limited.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`
+          `${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`
         );
 
         muxArgs.push(

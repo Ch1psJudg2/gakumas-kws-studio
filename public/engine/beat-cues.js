@@ -583,10 +583,10 @@ export function parseBeatCueToken(value) {
         return { mode: 'paired', gesture: spec?.gesture || pairedFaceFile[1], face: '', faceFile: pairedFaceFile[2], beat: true,
             ...(spec ? { bodySelector: spec.selector } : {}) };
     }
-    const paired = /^__beat-paired__([^_]+)$/u.exec(token);
-    if (paired && isBeatPairedCue(paired[1])) {
+    const paired = /^__beat-paired__([^_]+)(?:__face__([^_]+))?$/u.exec(token);
+    if (paired && isBeatPairedCue(paired[1]) && (!paired[2] || BEAT_FACE_IDS.includes(paired[2]))) {
         const spec = BEAT_PAIRED_CUE_SPECS[paired[1]];
-        return { mode: 'paired', gesture: spec?.gesture || paired[1], face: '', beat: true,
+        return { mode: 'paired', gesture: spec?.gesture || paired[1], face: paired[2] || '', beat: true,
             ...(spec ? { bodySelector: spec.selector } : {}) };
     }
     const bodyFaceFile = /^__beat-body__([^_]+)__facefile__(.+)$/u.exec(token);
@@ -662,8 +662,9 @@ export function resolveBeatCueAlias(value, face = '') {
     }
     if (BEAT_OVERLAY_CUE_SPECS[token]) return `__beat-overlay__${token}`;
     if (isBeatPairedCue(token)) {
-        if (suffix.startsWith('__facefile__')) return `__beat-paired__${token}${suffix}`;
-        return `__beat-paired__${token}`;
+        // A paired action brings its own face; 'neutral' (the default) keeps it
+        // and any other face replaces it, on the same body.
+        return faceId === 'neutral' ? `__beat-paired__${token}` : `__beat-paired__${token}${suffix}`;
     }
     return BEAT_CUE_ALIASES[token] || '说话';
 }

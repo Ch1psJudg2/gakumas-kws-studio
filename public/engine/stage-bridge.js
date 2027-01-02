@@ -3,20 +3,20 @@
 // + serialized 1-at-a-time incremental LRU actor/scene pool (max 6 actors, max 2 scenes).
 
 import * as THREE from 'three';
-import { createSceneDirector, setLivePictureOptions } from './live-portrait.js?v=20270102-faces-outfits-shading';
+import { createSceneDirector, setLivePictureOptions } from './live-portrait.js?v=20270102-editor-polish';
 import { BeatScenePool } from './beat-scene-pool.js?v=20270101-fast-gaze';
-import { loadResourceLibrary, canonicalResourceKey } from './asset-runtime.js';
-import { resourceCatalog } from './dialogue-asset-plan.js';
-import { motionAvailability } from './library-client.js';
-import { indexMotionFiles } from './core.js';
-import { BEAT_PAIRED_CUE_IDS, BEAT_NAMED_FACES, BEAT_FACE_IDS, isBeatMotionFile } from './beat-cues.js';
+import { loadResourceLibrary, canonicalResourceKey } from './asset-runtime.js?v=20270102-editor-polish';
+import { resourceCatalog } from './dialogue-asset-plan.js?v=20270102-editor-polish';
+import { motionAvailability } from './library-client.js?v=20270102-editor-polish';
+import { indexMotionFiles, seededRandom } from './core.js?v=20270102-editor-polish';
+import { BEAT_PAIRED_CUE_IDS, BEAT_NAMED_FACES, BEAT_FACE_IDS, isBeatMotionFile } from './beat-cues.js?v=20270102-editor-polish';
 import { BEAT_SCENE_ASSETS } from './beat-scene-assets.js';
 import { BEAT_BACKGROUND_NAMES } from './beat-backgrounds.js';
 import { BEAT_BACKGROUND_LABELS } from './beat-background-labels.js';
 import { resolveBeatBackgroundAsset } from './beat-background-assets.js';
 import { costumeEntryKey, resolveBeatCostume } from './beat-costumes.js';
-import { resolveBeatCue } from './beat-protocol.js';
-import { BEAT_SPEAKER_NAMES } from './beat-player-core.js';
+import { resolveBeatCue } from './beat-protocol.js?v=20270102-editor-polish';
+import { BEAT_SPEAKER_NAMES } from './beat-player-core.js?v=20270102-editor-polish';
 import { SCENE_IDOLS } from './scene-protocol.js';
 import { applyCameraFocal, applyCameraPose, cameraPoseFromObject } from './scene-free-look.js';
 
@@ -42,11 +42,12 @@ const SLOT_X = Object.freeze({
   right: 5.4,
 });
 
-// Authentic game texture/mesh facial effects only (fake shader black-face removed)
+// Facial effects that the game itself has
 const FACIAL_EFFECT_OPTIONS = Object.freeze([
   { id: 'star-eyes', label: '星星眼 (Star Eyes)' },
   { id: 'no-highlight', label: '无高光眼' },
   { id: 'tears', label: '眼泪' },
+  { id: 'black-face', label: '黑脸 (压迫感阴影)' },
   { id: 'black-lines', label: '黑线脸' },
   { id: 'unequal-eyes', label: '不等号眼 (><)' },
 ]);
@@ -978,7 +979,7 @@ class KwsStageBridge {
         isBackground: count >= 2 && talkLevel <= 0.015,
       });
 
-      const effects = Array.isArray(actor.effects) ? actor.effects.filter(e => e !== 'black-face') : [];
+      const effects = Array.isArray(actor.effects) ? actor.effects : [];
       const effectSig = effects.join('|');
       if (entry._lastEffectSig !== effectSig && player.facialEffects?.setState) {
         entry._lastEffectSig = effectSig;
@@ -987,7 +988,7 @@ class KwsStageBridge {
           starEyes: valSet.has('star-eyes'),
           noHighlight: valSet.has('no-highlight'),
           tears: valSet.has('tears') ? 'basic' : 'off',
-          blackFace: false,
+          blackFace: valSet.has('black-face'),
           blackLines: valSet.has('black-lines'),
           futougou: valSet.has('unequal-eyes') || valSet.has('futougou'),
         }).catch(() => {});
@@ -1390,7 +1391,7 @@ class KwsStageBridge {
         isBackground: talkLevel <= 0.015,
       });
 
-      const effects = Array.isArray(actor.effects) ? actor.effects.filter(e => e !== 'black-face') : [];
+      const effects = Array.isArray(actor.effects) ? actor.effects : [];
       const effectSig = effects.join('|');
       if (entry._lastEffectSig !== effectSig && player.facialEffects?.setState) {
         entry._lastEffectSig = effectSig;
@@ -1399,7 +1400,7 @@ class KwsStageBridge {
           starEyes: valSet.has('star-eyes'),
           noHighlight: valSet.has('no-highlight'),
           tears: valSet.has('tears') ? 'basic' : 'off',
-          blackFace: false,
+          blackFace: valSet.has('black-face'),
           blackLines: valSet.has('black-lines'),
           futougou: valSet.has('unequal-eyes') || valSet.has('futougou'),
         }).catch(() => {});
@@ -1494,9 +1495,13 @@ class KwsStageBridge {
         const cues = [resolvedCue];
         if (isBeatMotionFile(cueName)) cues.push(resolveBeatCue('idle', 'neutral'));
         cues.push(resolveBeatCue('talk', 'neutral'));
+        // One action stands for several clips. Which one plays depends on the line,
+        // the actor and the action only: never on the face, the layout or chance.
+        const line = String(actor.beatId || '').replace(/-(?:left|center|right)$/, '');
         for (const cue of cues) {
           const played = await player.playSpeakerCue(`${speakerName}(${cue})`, {
             firstFrame: true,
+            random: seededRandom(`${line}|${actor.idolId}|${cueName}`),
             isCurrent: () => token === state.token,
           });
           if (token !== state.token) return;

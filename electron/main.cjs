@@ -109,7 +109,7 @@ async function createWindow() {
     height: 920,
     minWidth: 1120,
     minHeight: 720,
-    backgroundColor: '#151718',
+    backgroundColor: '#0d0d0f',
     autoHideMenuBar: true,
     title: '初星怪文书工坊 · Gakumas KWS Studio',
     webPreferences: {

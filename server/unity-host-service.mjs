@@ -57,6 +57,7 @@ const EFFECT_MAP = {
   'star-eyes': 'eyeMaterial.Sparkle',
   'no-highlight': 'eyeMaterial.NoHighlight',
   'black-lines': 'effect.Gloom',
+  'black-face': 'decal.Shadow',
   'drool': 'effect.Drool',
   'round-eyes': 'effect.RoundEyes',
 };
@@ -552,16 +553,8 @@ export function createUnityHostService({ rootDir }) {
         seed: 0,
         parameters: { tone: 0.85, bloom: 0.15, threshold: 0.9, radius: 1.0 },
       });
-    } else if (filter === 'thought-vignette') {
-      sceneEffects.push({
-        effectVersion: 2,
-        effectType: 'thought',
-        weight: 1,
-        strength: 0.72,
-        seed: 0,
-        parameters: { radius: 0.52, softness: 0.42, darkness: 0.68 },
-      });
     }
+    // 'thought-vignette' is part of the 2D overlay (see src/lib/compositor.ts).
 
     const nodes = [];
     if (isSplit) {

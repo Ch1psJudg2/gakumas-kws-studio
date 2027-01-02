@@ -1,4 +1,4 @@
-import { BEAT_SPEAKER_NAMES, beatActorId } from './beat-player-core.js?v=20261102-krnh-3d-v1';
+import { BEAT_SPEAKER_NAMES, beatActorId } from './beat-player-core.js?v=20270102-editor-polish';
 import { BEAT_NPC_SPEAKER_NAMES, npcPortraitCharacter } from './beat-npc-portraits.js?v=20261102-krnh-3d-v1';
 import { isProducerSpeaker } from './dialogue-reveal.js?v=producer-voice-v1';
 import { SCENE_IDOLS } from './scene-protocol.js?v=20261102-krnh-3d-v1';

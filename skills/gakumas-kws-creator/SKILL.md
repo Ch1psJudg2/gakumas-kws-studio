@@ -19,7 +19,7 @@ description: 使用本地「初星怪文书工坊 (Gakumas KWS Studio)」创作�
 - **制作人（P）**：`speaker: "producer"`，`kind: "2d-silhouette"`，固定使用单一黑西装立绘（`/presets/producer/p.png`，`pose: "default"`）。
 - **旁白**：`speaker: "narrator"`。
 - **真实游戏 VMD 动作与表情库**：优先通过 `kws_get_catalog(section="bodyMotions" / "faceMotions", search="...")` 检索带中文名称的真实游戏 `.vmd` 动作与表情（`fktn`/`shro`/`hmsz`/`ttmr` 及其 1,170 条动作直接从本地 Kotone3D-YMM4 资源包秒加载），例如 `mot_all_chr_fktn_koufun-001_in_b`、`mot_all_chr_cmmn_facial-all-jito1-egao2_in_f`（眯眼笑）。
-- **正版游戏贴图/网格特效**：`no-highlight`（无高光眼）、`star-eyes`（星星眼）、`tears`（眼泪）、`black-lines`（黑线脸）、`unequal-eyes`（>< 眼）。禁止使用伪造的非官方着色器变黑效果。
+- **正版游戏贴图/网格特效**：`no-highlight`（无高光眼）、`star-eyes`（星星眼）、`tears`（眼泪）、`black-face`（黑脸，眼周与额头罩阴影，用于有压迫感的瞬间）、`black-lines`（黑线脸）、`unequal-eyes`（>< 眼）。
 
 ### 2. 遵循怪文书高观赏性导演法则
 - **中文字幕与自然日配并存**：每句有声对白同时填写 `text`（中文字幕）和 `ttsText`（自然日语台词），严禁把整句机械直译或残留英文单词（专名改为片假名，系统也会自动应用 180 条专名发音替换词典）。
@@ -29,7 +29,7 @@ description: 使用本地「初星怪文书工坊 (Gakumas KWS Studio)」创作�
   - 两人秘密对话、互相吐槽、内心对比时善用 **双人分屏 (`layout: "split"`)**，将非发言角色设为 `dimmed: true`！
   - 制作人出场时可用单人黑西装剪影，或 `layout: "duo"` 与偶像同框。
   - 心理独白用全角括号 `（……）` 包裹（自动闭口不乱动嘴），配 `filter: "thought-vignette"`；回忆段落配 `filter: "memory-bw"`。
-  - 跨时间或换地点务必添加转场（`transition: "clock"` 或 `"wipe"` 或 `"fade"`），连续正反打用 `"none"` 硬切。
+  - 跨时间或换地点务必添加转场（`transition: "stripes"`，彩条转场，自带音效），连续正反打用 `"none"` 硬切。
   - 句尾留白 `pauseAfterSec` 默认 `0.35` 秒，笑点/冲击反转后可给 `0.45~0.65` 秒。
 
 ### 3. 自动调用本地 Irodori-TTS 配音并对齐时间轴

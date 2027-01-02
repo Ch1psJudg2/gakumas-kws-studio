@@ -1,12 +1,12 @@
 import { resolveNpcPortrait } from './beat-npc-portraits.js?v=20261110-hkne-3d-v1';
 import { isProducerSpeaker } from './dialogue-reveal.js?v=producer-voice-v1';
-import { normalizeIrodoriCaption } from './irodori-tts.js?v=producer-voice-v1';
+import { normalizeIrodoriCaption } from './irodori-tts.js?v=20270102-editor-polish';
 import { sceneIdolId, SCENE_IDOLS, STAR_EYE_IDOLS } from './scene-protocol.js?v=20261111-hkne-motions-v1';
-import { BEAT_CUE_ALIASES, BEAT_CUE_IDS, BEAT_BODY_CUE_SPECS, BEAT_EFFECT_ALIASES, BEAT_EFFECT_IDS, BEAT_FACE_ALIASES, BEAT_FACE_IDS, BEAT_KEEP_CUE, BEAT_OVERLAY_CUE_IDS, isBeatMotionFile, resolveBeatCueAlias } from './beat-cues.js?v=20261212-seated-posture-v1';
+import { BEAT_CUE_ALIASES, BEAT_CUE_IDS, BEAT_BODY_CUE_SPECS, BEAT_EFFECT_ALIASES, BEAT_EFFECT_IDS, BEAT_FACE_ALIASES, BEAT_FACE_IDS, BEAT_KEEP_CUE, BEAT_OVERLAY_CUE_IDS, isBeatMotionFile, resolveBeatCueAlias } from './beat-cues.js?v=20270102-editor-polish';
 import { normalizeFaceCue, normalizeGestureCue } from './dialogue-intent.js?v=20261212-seated-posture-v1';
 import { resolveBeatBackgroundAsset } from './beat-background-assets.js?v=20261029-bg-filename-v1';
 import { resolveBeatCostume } from './beat-costumes.js?v=20261123-outfits';
-import { BEAT_CAMERA_PRESETS, BEAT_SHOTS, beatActorId } from './beat-player-core.js?v=20261110-hkne-3d-v1';
+import { BEAT_CAMERA_PRESETS, BEAT_SHOTS, beatActorId } from './beat-player-core.js?v=20270102-editor-polish';
 import { BEAT_SFX_SEPARATOR, normalizeBeatAudioName, normalizeBeatBgm, normalizeBeatSoundEffects } from './beat-audio.js';
 import { FORMATION_IDS, listFormations } from './stage-formation.js';
 import { CAMERA_MOTION_IDS } from './stage-camera-motion.js';

@@ -14,7 +14,10 @@
 ## 3. 渲染、美术与性能红线（已踩坑验证）
 - **统一清晰无光晕（Non-Bloom）WebGL 渲染**：单人、双人、三人、双人分屏（`split`）及 MP4 导出统一通过 `public/engine/stage-bridge.js` 的 `drawDirectViewport` 直接渲染（`skipPostPass: true`、`gkDeferGrade = 0`、`enableShadowAndOutline: true`），保持双人同屏那样干净锐利的卡通观感；**严禁开启** 18-pass `GakumasPostPass` 泛光扩散雾气。
 - **制作人（P）唯一立绘**：P（`speaker: "producer"`、`kind: "2d-silhouette"`）只允许使用用户指定的单一黑西装立绘 `/presets/producer/p.png`（`pose: "default"`），严禁自造或替换其他立绘。
-- **严禁伪造非游戏原生表情**：仅可使用真实游戏 `.vmd` 面部动作及正版贴图/网格特效（`star-eyes`、`no-highlight`、`tears`、`black-lines`、`unequal-eyes`），严禁使用伪造着色器黑脸（`black-face` 已移除）。
+- **严禁伪造非游戏原生表情**：仅可使用真实游戏 `.vmd` 面部动作及正版贴图/网格特效（`star-eyes`、`no-highlight`、`tears`、`black-face`、`black-lines`、`unequal-eyes`）。`black-face`（黑脸）必须画在模型自带的 `Head_Face/FacialDecal/Shadow` 投影盒上（见 `facial-effects-stage.js` 的 `applyBlackFace()`）；导出的资源包里没有它的原贴图，颜色与渐变按用户提供的游戏内效果图校准，不要改回旧的近黑色假黑脸。
+- **改表情不得改变动作**：同一动作有多个候选片段，选哪个只由“台词 + 角色 + 动作”决定（`seededRandom()`），不得受表情、构图或随机数影响；成套动作配 `neutral` 时保留自带表情。
+- **转场统一**：所有转场都是 `src/lib/macaron-transition.ts` 的彩条转场并配 `/presets/transition/macaron-stripes.wav`；预览、时间轴和导出的时间都取自 `shared/transition.mjs`。工程里旧的 `fade`/`clock`/`wipe` 也显示为彩条。
+- **播放位置只存在 `App.tsx` 的 `timeRef`**：不要再加 `currentTime` 之类的 React state，`scheduleRender` 也必须保持同一个函数，否则会出现暂停后跳回旧位置或反复重新加载工程。
 - **视线旋转防仰倒（`StageAttentionController`）**：`public/engine/stage-attention.js` 的 `setTarget(id, { x, y }, duration)` 直接把旋转乘到角色根节点 `model.quaternion`（`yaw = x * 26°`、`pitch = -y * 8°`），**必须传归一化坐标且 `y` 严格为 `0`**（`stage-bridge.js` 的 `applyActorGaze` 使用 `x: ±0.45, y: 0` 并在 `setActorPose` 后立即调用 `updateAttention(0)`）。**绝对禁止传入 3D 世界坐标**（如 `y: 16` 会导致播放时人物向后仰翻 `-128°` 倒出镜头消失）。
 - **防卡死显存/内存预算**：必须保持 `DirectLocalResources` 零 Blob 流式解析、贴图最大边长 `1024px`（`public/engine/portrait-texture-budget.js`）、单持久化 `StageRenderer`、串行排队加载、`MAX_LOADED_ACTORS = 6` / `MAX_LOADED_SCENES = 2` 的 LRU 淘汰与 `LivePortraitRuntime.dispose()` 完整几何体/贴图/`ImageBitmap.close()` 销毁；严禁恢复 `BeatPlayerApp.compile()` 全量重编译。
 - **二次运动物理（头发/裙摆）**：跳转、切拍后必须用 `player.settlePhysics(steps)`（不要裸调 `secondaryMotion.reset()`，否则头发会从建模姿势弹开再掉落）；导出逐帧必须传 `updateFrame(dt, { syncPhysics: true })`，不得依赖异步 worker；听者降频只能限制 `maxFixedSteps`，不足 1/60 s 的余量必须保留（清零会让 >60Hz 屏上的头发冻结）。各角色弹簧参数来自游戏还原数据，不要为“手感”随意改动。

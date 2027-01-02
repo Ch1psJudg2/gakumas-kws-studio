@@ -4,9 +4,11 @@
 // - Single / Duo / Trio / Split-Screen (matching Narcissuu reference videos!)
 // - Producer (P) black-suit silhouette poses
 // - Props & animated Stickers overlay
-// - Filters (Memory B&W, Thought Vignette) & Transitions (Fade, Gakumas Clock Wipe, Color Bar Wipe)
+// - Filters (Memory B&W, Thought Vignette) & the macaron stripe transition
 // - Reference-video Bilibili Pill Subtitle Box (default) + Game ADV Gradient Nameplate Box (toggleable)
 
+import { transitionProgress } from '../../shared/transition.mjs';
+import { drawMacaronTransition } from './macaron-transition';
 import type { CharacterMeta, FilterKind, KwsActor, KwsBeat, KwsProject, StageBridgeAPI } from '../types/project';
 
 const W = 1920;
@@ -323,10 +325,11 @@ function drawScreenFilter(ctx: CanvasRenderingContext2D, filter: KwsBeat['filter
   if (!filter || filter === 'none') return;
   if (filter === 'thought-vignette') {
     ctx.save();
-    const grad = ctx.createRadialGradient(W / 2, H / 2, H * 0.25, W / 2, H / 2, W * 0.65);
+    // Inner monologue: only the edges of the picture get a little darker.
+    const grad = ctx.createRadialGradient(W / 2, H / 2, H * 0.55, W / 2, H / 2, Math.hypot(W, H) / 2);
     grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    grad.addColorStop(0.68, 'rgba(8, 12, 24, 0.28)');
-    grad.addColorStop(1, 'rgba(4, 6, 14, 0.72)');
+    grad.addColorStop(0.5, 'rgba(0, 0, 0, 0.12)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0.42)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
     ctx.restore();
@@ -346,52 +349,9 @@ function drawScreenFilter(ctx: CanvasRenderingContext2D, filter: KwsBeat['filter
   }
 }
 
-function drawTransitionOverlay(ctx: CanvasRenderingContext2D, beat: KwsBeat, localTime: number) {
-  const kind = beat.transition || 'none';
-  const dur = Number(beat.transitionDurationSec) || 0;
-  if (kind === 'none' || dur <= 0 || localTime >= dur) return;
-  const p = Math.max(0, Math.min(1, localTime / dur));
-
-  ctx.save();
-  if (kind === 'fade') {
-    // Peak darkness at p=0.45 then clear out to 0 at p=1
-    const alpha = p < 0.45 ? p / 0.45 : (1 - p) / 0.55;
-    ctx.fillStyle = `rgba(8, 10, 14, ${Math.min(1, Math.max(0, alpha))})`;
-    ctx.fillRect(0, 0, W, H);
-  } else if (kind === 'clock') {
-    // Classic Gakumas clockwise radial shutter wipe
-    const cx = W / 2;
-    const cy = H / 2;
-    const radius = Math.hypot(W, H);
-    ctx.fillStyle = '#151822';
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    if (p < 0.5) {
-      const endAngle = -Math.PI / 2 + (p * 2) * Math.PI * 2;
-      ctx.arc(cx, cy, radius, -Math.PI / 2, endAngle, false);
-    } else {
-      const startAngle = -Math.PI / 2 + ((p - 0.5) * 2) * Math.PI * 2;
-      ctx.arc(cx, cy, radius, startAngle, -Math.PI / 2 + Math.PI * 2, false);
-    }
-    ctx.closePath();
-    ctx.fill();
-  } else if (kind === 'wipe') {
-    // Hatsuboshi tri-color diagonal bar sweep
-    const sweepX = -W * 0.4 + p * (W * 1.9);
-    const colors = ['#FF5064', '#26B4EB', '#FAD356'];
-    colors.forEach((col, i) => {
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      const x = sweepX - i * 110;
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x + 260, 0);
-      ctx.lineTo(x + 120, H);
-      ctx.lineTo(x - 140, H);
-      ctx.closePath();
-      ctx.fill();
-    });
-  }
-  ctx.restore();
+function drawTransitionOverlay(ctx: CanvasRenderingContext2D, project: KwsProject, index: number, timeSec: number) {
+  const progress = transitionProgress(project.beats, index, timeSec);
+  if (progress != null) drawMacaronTransition(ctx, W, H, progress);
 }
 
 export interface ComposeOptions {
@@ -775,12 +735,7 @@ export async function composeStudioFrame(
     drawScreenFilter(ctx, beat.filter);
   }
 
-  // Transition Wipe (hides scene cut cleanly)
-  drawTransitionOverlay(ctx, beat, localTime);
-
-  // Subtitles (rendered once transition reveal finishes or if no transition)
-  const transDur = Number(beat.transitionDurationSec) || 0;
-  if (localTime >= transDur * 0.72 && beat.text?.trim()) {
+  if (beat.text?.trim()) {
     const speakerLabel = beat.speakerDisplayName || speakerMeta?.name || beat.speaker;
     if (project.meta?.subtitleStyle === 'game-adv') {
       drawGameAdvSubtitle(ctx, beat.text, speakerMeta, speakerLabel);
@@ -794,6 +749,9 @@ export async function composeStudioFrame(
       );
     }
   }
+
+  // Above everything else, as a transition between two clips is in an editor
+  drawTransitionOverlay(ctx, project, index, timeSec);
 
   return { beat, beatIndex: index, directWebglActive, filter: beat.filter || 'none' };
   } finally {
@@ -888,10 +846,9 @@ export async function render2dOverlayOnly(opts: {
       ctx.restore();
     }
 
-    drawTransitionOverlay(ctx, beat, localTime);
+    if (beat.filter === 'thought-vignette') drawScreenFilter(ctx, beat.filter);
 
-    const transDur = Number(beat.transitionDurationSec) || 0;
-    if (localTime >= transDur * 0.72 && beat.text?.trim()) {
+    if (beat.text?.trim()) {
       const speakerLabel = beat.speakerDisplayName || speakerMeta?.name || beat.speaker;
       if (project.meta?.subtitleStyle === 'game-adv') {
         drawGameAdvSubtitle(ctx, beat.text, speakerMeta, speakerLabel);
@@ -905,6 +862,8 @@ export async function render2dOverlayOnly(opts: {
         );
       }
     }
+
+    drawTransitionOverlay(ctx, project, project.beats.indexOf(beat), beat.startTime + localTime);
   } finally {
     ctx.restore();
   }

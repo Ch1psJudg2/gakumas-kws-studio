@@ -240,7 +240,7 @@ export function compileScriptToProject(rawScript, { title = '新建怪文书', c
         currentBg = val.startsWith('/') || /\.(png|jpe?g|webp)$/i.test(val)
           ? { type: '2d', value: val }
           : { type: '3d', value: val };
-        pendingTransition = 'clock';
+        pendingTransition = 'stripes';
         continue;
       }
 
@@ -476,7 +476,7 @@ export function createStarterDemoProject() {
           { id: 'hmsz', kind: '3d', slot: 'center', costume: 'Default', cue: 'mot_all_chr_cmmn_yubisasi-001_in_b', face: 'mot_all_chr_cmmn_facial-all-jito1-egao2_in_f', effects: [], gaze: 'camera', dimmed: false },
         ],
         props: [],
-        transition: 'clock',
+        transition: 'stripes',
         filter: 'none',
         bgm: { action: 'keep', file: '', volume: 0.45 },
         sfx: [],
@@ -723,8 +723,8 @@ export function createProjectStore({ projectsDir, engineDir, configDir, mediaDir
       'ikari1-egao1', 'ikari1-ikari1', 'ikari2-yowaki1', 'jiai1-egao1',
     ];
 
-    // Authentic game texture/mesh facial effects only (fake shader black-face removed!)
-    const effects = ['star-eyes', 'no-highlight', 'tears', 'black-lines', 'unequal-eyes'];
+    // Facial effects that the game itself has
+    const effects = ['star-eyes', 'no-highlight', 'tears', 'black-face', 'black-lines', 'unequal-eyes'];
     const producerPoses = [
       { id: 'default', name: 'P 立绘', url: '/presets/producer/p.png' },
     ];

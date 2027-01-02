@@ -1,4 +1,4 @@
-import { MOTION_BUCKETS, indexMotionFiles, normalizeActionId } from './core.js?v=20260913-nested-motion';
+import { MOTION_BUCKETS, indexMotionFiles, normalizeActionId } from './core.js?v=20270102-editor-polish';
 
 export { indexMotionFiles };
 

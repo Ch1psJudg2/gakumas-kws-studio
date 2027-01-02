@@ -1,90 +1,134 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef } from 'react';
+import { TRANSITION_SOUND, transitionSounds, transitionWindow } from '../../shared/transition.mjs';
+import { bgmSpans } from '../lib/timeline';
 import type { CharacterMeta, KwsBeat, KwsProject } from '../types/project';
 
 interface TimelineProps {
   project: KwsProject;
   characters: CharacterMeta[];
-  currentTime: number;
   selectedBeatId: string;
   pxPerSec: number;
-  playheadRef?: React.RefObject<HTMLDivElement | null>;
-  onSeek: (timeSec: number) => void;
-  onScrubStart?: () => void;
-  onScrubMove?: (timeSec: number) => void;
-  onScrubEnd?: (timeSec: number) => void;
-  onSelectBeat: (beat: KwsBeat) => void;
+  playheadRef: React.RefObject<HTMLDivElement | null>;
+  onPick: (beatId: string, timeSec: number) => void;
+  onPickTransition: (beatId: string) => void;
+  onScrub: (timeSec: number, done: boolean) => void;
 }
 
-const TimelineBase: React.FC<TimelineProps> = ({
-  project,
-  characters,
-  currentTime,
-  selectedBeatId,
-  pxPerSec,
-  playheadRef,
-  onSeek,
-  onScrubStart,
-  onScrubMove,
-  onScrubEnd,
-  onSelectBeat,
-}) => {
+const TRACKS = [
+  { badge: 'T1', name: '字幕', tone: 'text' },
+  { badge: 'V2', name: '角色演出', tone: 'video' },
+  { badge: 'V1', name: '场景 · 转场', tone: 'video' },
+  { badge: 'A1', name: '对白配音', tone: 'audio' },
+  { badge: 'A2', name: 'BGM · 音效', tone: 'audio' },
+];
+
+const fileName = (path: string) => {
+  const name = path.split('/').pop() || path;
+  try { return decodeURIComponent(name); } catch { return name; }
+};
+
+// One closed path instead of a bar per sample: a long project has thousands.
+function waveformPath(curve: number[]): string {
+  const top = curve.map((v, i) => `${i},${(12 - Math.max(0.5, v * 10)).toFixed(1)}`);
+  const bottom = curve.map((v, i) => `${i},${(12 + Math.max(0.5, v * 10)).toFixed(1)}`).reverse();
+  return `M${top.join('L')}L${bottom.join('L')}Z`;
+}
+
+interface ClipsProps {
+  beat: KwsBeat;
+  speaker: string;
+  cast: string;
+  selected: boolean;
+  pxPerSec: number;
+  onPick: TimelineProps['onPick'];
+}
+
+// The clips of one beat on the first four tracks; redrawn only when it changes.
+const BeatClips = React.memo<ClipsProps>(({ beat, speaker, cast, selected, pxPerSec, onPick }) => {
+  const speech = beat.speechStart ?? beat.startTime;
+  const box = (start: number, duration: number) => ({ left: start * pxPerSec, width: Math.max(14, duration * pxPerSec - 1) });
+  const body = box(beat.startTime, beat.duration);
+  const curve = beat.voice?.lipCurve;
+  const wave = useMemo(() => (curve && curve.length > 1 ? waveformPath(curve) : ''), [curve]);
+  const voiceSec = beat.voice?.durationSec || beat.speechDuration || 1;
+  const mark = selected ? ' selected' : '';
+  const pick = (time: number) => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    onPick(beat.id, time);
+  };
+
+  return (
+    <>
+      <div className={`tl-clip lane-0 text${mark}`} style={body} onPointerDown={pick(speech)} title={`${speaker}：${beat.text}`}>
+        <b>{speaker}</b><span>{beat.text}</span>
+      </div>
+      <div className={`tl-clip lane-1 cast${mark}`} style={body} onPointerDown={pick(speech)} title={cast}>
+        {beat.layout === 'split' && <i>分屏</i>}<span>{cast || '空镜'}</span>
+      </div>
+      <div className={`tl-clip lane-2 scene${mark}`} style={body} onPointerDown={pick(speech)}>
+        {beat.filter === 'thought-vignette' && <i>内心</i>}
+        {beat.filter === 'memory-bw' && <i>回忆</i>}
+        <span>{fileName(beat.background?.value || '默认').replace(/^env_3d_adv_/u, '')}</span>
+      </div>
+      <div className={`tl-clip lane-3 voice${beat.voice?.status === 'mock' ? ' mock' : ''}${mark}`} style={box(speech, voiceSec)} onPointerDown={pick(speech)}>
+        {wave
+          ? <svg preserveAspectRatio="none" viewBox={`0 0 ${(curve?.length || 1) - 1} 24`}><path d={wave} /></svg>
+          : <span>{voiceSec.toFixed(1)}s</span>}
+      </div>
+    </>
+  );
+});
+
+const TimelineBase: React.FC<TimelineProps> = ({ project, characters, selectedBeatId, pxPerSec, playheadRef, onPick, onPickTransition, onScrub }) => {
   const innerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState(false);
-  const charMap = useMemo(() => new Map(characters.map(c => [c.id, c])), [characters]);
-  const totalDur = Math.max(10, project.meta.totalDuration || 10);
-  const totalWidth = Math.max(820, Math.ceil((totalDur + 2) * pxPerSec));
+  const names = useMemo(() => new Map(characters.map(c => [c.id, c.name])), [characters]);
+  const total = Math.max(10, project.meta.totalDuration || 10);
 
   const ticks = useMemo(() => {
     const step = pxPerSec >= 80 ? 1 : pxPerSec >= 35 ? 2 : 5;
-    const arr: number[] = [];
-    for (let s = 0; s <= totalDur + step; s += step) arr.push(s);
-    return arr;
-  }, [totalDur, pxPerSec]);
+    return Array.from({ length: Math.floor(total / step) + 2 }, (_, i) => i * step);
+  }, [total, pxPerSec]);
 
-  const timeFromClientX = (clientX: number) => {
-    const rect = innerRef.current?.getBoundingClientRect();
-    if (!rect) return 0;
-    const x = clientX - rect.left;
-    return Math.max(0, Math.min(totalDur, x / pxPerSec));
-  };
+  const transitions = useMemo(
+    () => project.beats.flatMap((beat, i) => {
+      const span = transitionWindow(project.beats, i);
+      return span ? [{ ...span, beatId: beat.id }] : [];
+    }),
+    [project.beats]
+  );
+  const sounds = useMemo(() => transitionSounds(project.beats), [project.beats]);
+  const music = useMemo(() => bgmSpans(project), [project]);
 
   const startScrub = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (e.button !== 0) return;
     e.preventDefault();
-    e.stopPropagation();
-
-    setDragging(true);
-    onScrubStart?.();
-    let lastT = timeFromClientX(e.clientX);
-    if (onScrubMove) onScrubMove(lastT);
-    else onSeek(lastT);
+    const timeAt = (clientX: number) => {
+      const left = innerRef.current?.getBoundingClientRect().left || 0;
+      return Math.max(0, Math.min(project.meta.totalDuration, (clientX - left) / pxPerSec));
+    };
+    let time = timeAt(e.clientX);
+    onScrub(time, false);
 
     const onMove = (ev: PointerEvent) => {
       const scroller = scrollRef.current;
       if (scroller) {
-        const sr = scroller.getBoundingClientRect();
-        const edge = 28;
-        if (ev.clientX < sr.left + edge) {
-          scroller.scrollLeft -= Math.min(24, (sr.left + edge - ev.clientX) * 0.9);
-        } else if (ev.clientX > sr.right - edge) {
-          scroller.scrollLeft += Math.min(24, (ev.clientX - (sr.right - edge)) * 0.9);
-        }
+        const view = scroller.getBoundingClientRect();
+        const before = view.left + 28 - ev.clientX;
+        const after = ev.clientX - (view.right - 28);
+        if (before > 0) scroller.scrollLeft -= Math.min(24, before);
+        else if (after > 0) scroller.scrollLeft += Math.min(24, after);
       }
-      lastT = timeFromClientX(ev.clientX);
-      if (onScrubMove) onScrubMove(lastT);
-      else onSeek(lastT);
+      time = timeAt(ev.clientX);
+      onScrub(time, false);
     };
-
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-      setDragging(false);
-      if (onScrubEnd) onScrubEnd(lastT);
-      else onSeek(lastT);
+      onScrub(time, true);
     };
-
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -93,137 +137,57 @@ const TimelineBase: React.FC<TimelineProps> = ({
   return (
     <div className="timeline-body">
       <div className="tl-labels">
-        <div className="tl-label-cell tl-label-ruler">时间标尺</div>
-        <div className="tl-label-cell tl-label-story">剧情主线</div>
-        <div className="tl-label-cell">角色演出</div>
-        <div className="tl-label-cell">场景与滤镜</div>
-        <div className="tl-label-cell">对白配音</div>
+        <div className="tl-corner" />
+        {TRACKS.map(track => (
+          <div key={track.badge} className="tl-label"><em className={track.tone}>{track.badge}</em>{track.name}</div>
+        ))}
       </div>
 
       <div ref={scrollRef} className="tl-scroll">
-        <div ref={innerRef} className="tl-inner" style={{ width: totalWidth }}>
-          <div className="tl-ruler" onPointerDown={startScrub}>
+        <div ref={innerRef} className="tl-inner" style={{ width: Math.ceil((total + 2) * pxPerSec) }} onPointerDown={startScrub}>
+          <div className="tl-ruler">
             {ticks.map(sec => (
-              <div key={sec} className="tl-tick" style={{ left: sec * pxPerSec }}>
-                {Math.floor(sec / 60)}:{String(sec % 60).padStart(2, '0')}
-              </div>
+              <div key={sec} className="tl-tick" style={{ left: sec * pxPerSec }}>{Math.floor(sec / 60)}:{String(sec % 60).padStart(2, '0')}</div>
             ))}
           </div>
+          {TRACKS.map((track, i) => <div key={track.badge} className={`tl-lane lane-${i}`} />)}
 
-          {/* Track 1: Story Spine (GSS sage green) */}
-          <div className="tl-lane tl-lane-story">
-            {project.beats.map(b => {
-              const ch = charMap.get(b.speaker);
-              const left = b.startTime * pxPerSec;
-              const width = Math.max(22, b.duration * pxPerSec - 2);
-              return (
-                <div
-                  key={b.id}
-                  className={`tl-clip story ${b.id === selectedBeatId ? 'selected' : ''}`}
-                  style={{ left, width }}
-                  onClick={() => { onSelectBeat(b); onSeek(b.speechStart ?? b.startTime); }}
-                  title={`${ch?.name || b.speaker}: ${b.text}`}
-                >
-                  <strong>{ch?.name || b.speaker}</strong>
-                  <span style={{ opacity: 0.85 }}>{b.text}</span>
-                </div>
-              );
-            })}
-          </div>
+          {project.beats.map(beat => (
+            <BeatClips
+              key={beat.id}
+              beat={beat}
+              speaker={beat.speakerDisplayName || names.get(beat.speaker) || beat.speaker}
+              cast={beat.actors.map(a => names.get(a.id) || a.id).join(' / ')}
+              selected={beat.id === selectedBeatId}
+              pxPerSec={pxPerSec}
+              onPick={onPick}
+            />
+          ))}
 
-          {/* Track 2: Character Performance */}
-          <div className="tl-lane">
-            {project.beats.map(b => {
-              const left = b.startTime * pxPerSec;
-              const width = Math.max(22, b.duration * pxPerSec - 2);
-              const summary = b.actors
-                .map(a => a.kind === '2d-silhouette' ? 'P' : `${a.id}`)
-                .join(' / ');
-              return (
-                <div
-                  key={b.id}
-                  className={`tl-clip motion ${b.id === selectedBeatId ? 'selected' : ''}`}
-                  style={{ left, width }}
-                  onClick={() => { onSelectBeat(b); onSeek(b.speechStart ?? b.startTime); }}
-                >
-                  {b.layout === 'split' ? '[分屏] ' : ''}{summary || '空镜'}
-                </div>
-              );
-            })}
-          </div>
+          {transitions.map(span => (
+            <div
+              key={span.beatId}
+              className={`tl-transition lane-2${span.beatId === selectedBeatId ? ' selected' : ''}`}
+              style={{ left: span.start * pxPerSec, width: Math.max(10, (span.end - span.start) * pxPerSec) }}
+              title="彩条转场"
+              onPointerDown={e => { if (e.button === 0) { e.stopPropagation(); onPickTransition(span.beatId); } }}
+            />
+          ))}
+          {music.map(span => (
+            <div key={span.start} className="tl-clip lane-4 music" style={{ left: span.start * pxPerSec, width: Math.max(14, (span.end - span.start) * pxPerSec - 1) }}>
+              <span>♪ {fileName(span.file)}</span>
+            </div>
+          ))}
+          {sounds.map(sound => (
+            <div
+              key={sound.beatId}
+              className="tl-clip lane-4 sound"
+              style={{ left: sound.time * pxPerSec, width: Math.max(10, TRANSITION_SOUND.durationSec * pxPerSec) }}
+              title="转场音效"
+            ><span>转场</span></div>
+          ))}
 
-          {/* Track 3: Scene / Filter / Transition */}
-          <div className="tl-lane">
-            {project.beats.map(b => {
-              const left = b.startTime * pxPerSec;
-              const width = Math.max(22, b.duration * pxPerSec - 2);
-              const bg = (b.background?.value || '默认').split('/').pop()?.replace(/^env_3d_adv_/u, '') || '默认';
-              return (
-                <div
-                  key={b.id}
-                  className={`tl-clip scene ${b.id === selectedBeatId ? 'selected' : ''}`}
-                  style={{ left, width }}
-                  onClick={() => { onSelectBeat(b); onSeek(b.startTime); }}
-                >
-                  {b.transition !== 'none' ? `[${b.transition}] ` : ''}
-                  {b.filter !== 'none' ? `[${b.filter}] ` : ''}
-                  {bg}
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Track 4: Voice & Lip-Sync */}
-          <div className="tl-lane">
-            {project.beats.map(b => {
-              const start = b.speechStart ?? b.startTime;
-              const dur = b.voice?.durationSec || b.speechDuration || 1;
-              const left = start * pxPerSec;
-              const width = Math.max(18, dur * pxPerSec - 2);
-              const isMock = b.voice?.status === 'mock';
-              const curve = b.voice?.lipCurve || [];
-              return (
-                <div
-                  key={b.id}
-                  className={`tl-clip voice ${isMock ? 'mock' : ''} ${b.id === selectedBeatId ? 'selected' : ''}`}
-                  style={{ left, width }}
-                  onClick={() => { onSelectBeat(b); onSeek(start); }}
-                >
-                  {curve.length > 1 ? (
-                    <svg width="100%" height="100%" preserveAspectRatio="none" viewBox={`0 0 ${curve.length} 24`}>
-                      {curve.map((v, i) => {
-                        const h = Math.max(1, v * 18);
-                        return (
-                          <rect
-                            key={i}
-                            x={i}
-                            y={(24 - h) / 2}
-                            width="0.85"
-                            height={h}
-                            fill={isMock ? '#c9a06b' : '#78b498'}
-                            opacity="0.8"
-                          />
-                        );
-                      })}
-                    </svg>
-                  ) : (
-                    <span style={{ padding: '0 6px', fontSize: 10, color: 'var(--muted)' }}>{dur.toFixed(1)}s</span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <div
-            ref={playheadRef}
-            className={`tl-playhead ${dragging ? 'dragging' : ''}`}
-            style={{ left: currentTime * pxPerSec }}
-            onPointerDown={startScrub}
-            title="拖动调整播放时间"
-          >
-            <div className="tl-playhead-handle" />
-            <div className="tl-playhead-line" />
-          </div>
+          <div ref={playheadRef} className="tl-playhead"><div /></div>
         </div>
       </div>
     </div>

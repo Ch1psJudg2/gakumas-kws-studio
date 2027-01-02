@@ -1,8 +1,8 @@
 import { PAIRED_CUES, BODY_ONLY_CUES, FACE_ONLY_CUES } from './dialogue-intent.js?v=20261212-seated-posture-v1';
-import { DEFAULT_MOTION_VARIANTS, findFacePlaylistIndex, findGesturePlaylistIndex, gesturePlaylistCandidateIndices } from './core.js?v=20261011-weighted-cues-v2';
+import { DEFAULT_MOTION_VARIANTS, findFacePlaylistIndex, findGesturePlaylistIndex, gesturePlaylistCandidateIndices } from './core.js?v=20270102-editor-polish';
 import { isLivePortraitSpeaker } from './live-portrait-policy.js';
 import { sceneIdolId, buildStageRules } from './scene-protocol.js?v=20261111-hkne-motions-v1';
-import { beatMotionFileKey, isBeatMotionCandidate, isBeatMotionEligible, isBeatPairedCue, parseBeatCueToken } from './beat-cues.js?v=20261212-seated-posture-v1';
+import { beatMotionFileKey, isBeatMotionCandidate, isBeatMotionEligible, isBeatPairedCue, parseBeatCueToken } from './beat-cues.js?v=20270102-editor-polish';
 export { sceneIdolId, buildStageRules, splitStageStory, parseStageTag, stageSnapshot, detectSceneCast } from './scene-protocol.js?v=20261111-hkne-motions-v1';
 
 function canonicalWords(table) {
@@ -107,6 +107,7 @@ export function selectPortraitPerformance(cue, catalog, idolId = 'fktn', options
         const face = faceFileClip(cue, catalog);
         if (face) return { ...body, key: `${body.body}|${face}`, face, pairing: 'mixed' };
     }
+    if (cue.mode === 'paired' && cue.face) return withRequestedFace(body, cue, catalog, idolId);
     let face = body.face;
     if (cue.mode === 'mixed' && cue.faceFile) {
         face = faceFileClip(cue, catalog);

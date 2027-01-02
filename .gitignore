@@ -57,6 +57,7 @@ Thumbs.db
 *.woff2
 *.wav
 *.mp3
+!public/presets/transition/macaron-stripes.wav
 *.ogg
 *.m4a
 *.flac

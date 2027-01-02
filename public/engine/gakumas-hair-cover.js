@@ -1,6 +1,6 @@
 import * as THREE from './vendor/three/build/three.module.js';
 import { isHairCoverSourceMaterial } from './gakumas-passes.js?v=20261123-hand-over-eyes';
-import { injectActorShader } from './gakumas-shader.js?v=20261202-def-smoothness';
+import { injectActorShader } from './gakumas-shader.js?v=20270102-editor-polish';
 
 export const HAIR_FADE_PARAMETERS = Object.freeze([0.75, 2, 0.4, 4]);
 

@@ -10,7 +10,7 @@
 //   - direct-light response for the two eye surfaces is split: only the iris
 //     surface gets the eye BRDF; the additive glint receives diffuse light.
 // Additional game layers (FaceParts glint, layer map, reflection cube/sphere,
-// emission, volumetric fog and facial decals) are not implemented here.
+// emission, volumetric fog and the blush decals) are not implemented here.
 
 // The game samples its character shadow map with four hardware-comparison taps
 // at +-half a texel (GPA: cb0 holds +-1/8192 for a 4096 map), each bilinearly
@@ -53,6 +53,10 @@ varying vec3 gkActorWorldPosition;
 attribute vec4 gakumasVertexColor;
 varying float gkRampAddId;
 varying float gkRimMask;
+#ifdef GK_FACE
+attribute vec3 gkFaceShadowCoord;
+varying vec3 gkFaceShadowBox;
+#endif
 ${shader.vertexShader}`;
     // worldpos_vertex only declares worldPosition when USE_SHADOWMAP / USE_ENVMAP
     // etc. are set. VN live portrait keeps shadowMap off, so that identifier
@@ -165,6 +169,10 @@ varying vec4 gkCharacterShadowCoord;
 varying vec3 gkActorWorldPosition;
 varying float gkRampAddId;
 varying float gkRimMask;
+#ifdef GK_FACE
+uniform float gkFaceShadow;
+varying vec3 gkFaceShadowBox;
+#endif
 ${shader.fragmentShader}`;
     // The filter needs unpackRGBAToDepth, so it goes right after three's packing
     // chunk. Without that chunk it follows the declarations above.
@@ -175,7 +183,24 @@ ${shader.fragmentShader}`;
 vec4 gkVertexHigh = floor(gakumasVertexColor * 15.9375 + 0.03125);
 vec4 gkVertexLow = gakumasVertexColor * 255.0 - gkVertexHigh * 16.0;
 gkRampAddId = gkVertexLow.y / 15.0;
-gkRimMask = gkVertexHigh.w / 15.0;`);
+gkRimMask = gkVertexHigh.w / 15.0;
+#ifdef GK_FACE
+gkFaceShadowBox = gkFaceShadowCoord;
+#endif`);
+    // The dark face: the game multiplies a shadow onto the skin inside the face
+    // model's Shadow projector. Its texture is not part of the exported packs:
+    // tint and falloff are measured from a picture of the effect (full above the
+    // eyes, gone at the nose; y is 0 at the irises). Irises and glints are other
+    // materials and stay bright, as in the game.
+    shader.fragmentShader = shader.fragmentShader.replace('#include <output_fragment>', `#include <output_fragment>
+#ifdef GK_FACE
+if (gkFaceShadow > 0.0) {
+    float gkDark = smoothstep(-0.28, 0.18, gkFaceShadowBox.y)
+        * (1.0 - smoothstep(0.42, 0.5, abs(gkFaceShadowBox.x)))
+        * (1.0 - smoothstep(0.4, 0.5, gkFaceShadowBox.z));
+    gl_FragColor.rgb *= mix(vec3(1.0), vec3(0.60, 0.36, 0.44), gkDark * gkFaceShadow);
+}
+#endif`);
     shader.fragmentShader = shader.fragmentShader.replace('#include <alphatest_fragment>', `
 // The highlight card uses ONE + ONE blending, so zero alpha alone cannot hide it.
 #ifdef GK_EYE_HIGHLIGHT

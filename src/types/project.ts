@@ -1,7 +1,9 @@
 export type SubtitleStyle = 'bilibili-pill' | 'game-adv';
 export type LayoutKind = 'single' | 'duo' | 'split' | 'trio' | 'empty';
 export type ShotKind = 'wide' | 'medium' | 'bust' | 'close' | 'reaction';
-export type TransitionKind = 'none' | 'fade' | 'clock' | 'wipe';
+// Every kind but 'none' is the stripe transition. The last three are the names
+// of older transitions that saved projects may still carry.
+export type TransitionKind = 'none' | 'stripes' | 'fade' | 'clock' | 'wipe';
 export type FilterKind = 'none' | 'memory-bw' | 'thought-vignette';
 export type ActorSlot = 'left' | 'center' | 'right';
 export type GazeKind = 'camera' | 'left' | 'right' | 'down';

@@ -1,8 +1,8 @@
-import { findIdlePlaylistIndex, indexMotionFiles, isIdleMotion } from './core.js';
-import { motionAssetUrls, motionAvailability } from './library-client.js';
+import { findIdlePlaylistIndex, indexMotionFiles, isIdleMotion } from './core.js?v=20270102-editor-polish';
+import { motionAssetUrls, motionAvailability } from './library-client.js?v=20270102-editor-polish';
 import { idolCostumeVariant } from './beat-costumes.js';
 import { secondaryMotionProfileForModel } from './secondary-motion-profile.js?v=20261119-agitato';
-import { parsePortraitCue, selectPortraitPerformance } from './portrait-cues.js?v=20261212-seated-posture-v1';
+import { parsePortraitCue, selectPortraitPerformance } from './portrait-cues.js?v=20270102-editor-polish';
 import { SCENE_IDOLS } from './scene-protocol.js';
 import { textureDescriptor, GAKUMAS_ACTIVE_TEXTURE_KINDS } from './gakumas-materials.js';
 import { isBeatScene, resolveBeatBackgroundAsset } from './beat-background-assets.js';

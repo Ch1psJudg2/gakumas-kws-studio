@@ -53,14 +53,6 @@ export function effectLabel(id) {
     return FACIAL_EFFECT_DEFINITIONS[id]?.label || id;
 }
 
-export function blackFaceMaskAt(normalizedY) {
-    const value = Math.max(0, Math.min(1, Number(normalizedY) || 0));
-    const edge0 = 0.22;
-    const edge1 = 0.62;
-    const ratio = Math.max(0, Math.min(1, (value - edge0) / (edge1 - edge0)));
-    return ratio * ratio * (3 - 2 * ratio);
-}
-
 export function normalizeFacialEffectState(input = {}) {
     const next = {
         ...DEFAULT_STATE,
@@ -313,19 +305,23 @@ function findFaceMesh(model) {
     return result;
 }
 
-function faceGeometryBounds(mesh) {
-    const position = mesh?.geometry?.getAttribute?.('position');
-    if (!position?.count) return { minX: -1, maxX: 1, minY: 0, maxY: 1 };
+// Where the vertices of a mesh lie in the game's own shadow projector, a box
+// that every face model carries (Head_Face/FacialDecal/Shadow): -0.5 to 0.5 on
+// each axis, y running up over the eyes and the forehead. Taken from the face at
+// rest, so the shadow stays on the skin while it moves.
+export function faceShadowCoords(mesh, projector) {
+    const weights = mesh.morphTargetInfluences;
+    const expression = weights?.slice();
+    weights?.fill(0);
+    const toBox = projector.matrixWorld.clone().invert().multiply(mesh.matrixWorld);
+    const { position } = mesh.geometry.attributes;
+    const coords = new Float32Array(position.count * 3);
     const point = new THREE.Vector3();
-    const bounds = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
     for (let index = 0; index < position.count; index += 1) {
-        point.fromBufferAttribute(position, index);
-        bounds.minX = Math.min(bounds.minX, point.x);
-        bounds.maxX = Math.max(bounds.maxX, point.x);
-        bounds.minY = Math.min(bounds.minY, point.y);
-        bounds.maxY = Math.max(bounds.maxY, point.y);
+        mesh.getVertexPosition(index, point).applyMatrix4(toBox).toArray(coords, index * 3);
     }
-    return bounds;
+    expression?.forEach((value, index) => { weights[index] = value; });
+    return coords;
 }
 
 export class FacialEffectsStage {
@@ -590,57 +586,41 @@ export class FacialEffectsStage {
         for (const texture of this.starMaps) texture.offset.set(x / tileX, 1 - (y + 1) / tileY);
     }
 
+    // The shading itself is GK_FACE code in gakumas-shader.js; turning it on or
+    // off only changes a uniform, so nothing is compiled or loaded for it.
     applyBlackFace() {
+        const projector = this.state.blackFace ? findNode(this.model, 'FacialDecal')?.getObjectByName('Shadow') : null;
+        projector?.updateWorldMatrix(true, false);
+        let eyeHeight = null;
         for (const mesh of this.faceMeshes) {
-            const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-            materials.filter(isFaceMaterial).forEach(material => {
-                material.userData.facialBlackFaceEnabled = this.state.blackFace;
-                material.userData.facialBlackFaceMesh = mesh;
-                material.userData.facialBlackFaceBounds = faceGeometryBounds(mesh);
-                material.userData.facialBaseColor ??= material.color?.clone?.() || new THREE.Color(1, 1, 1);
-                if (material.color) material.color.copy(material.userData.facialBaseColor);
-                const baseKey = material.userData.facialBaseColor?.getHex?.() || 0;
-                material.customProgramCacheKey = () => `facial-black-face:${this.state.blackFace ? 'on' : 'off'}:${baseKey}`;
-                if (!material.userData.facialBlackFaceWrapper) {
-                    material.userData.facialOriginalOnBeforeCompile = material.onBeforeCompile;
-                    material.userData.facialBlackFaceWrapper = true;
+            for (const material of [mesh.material].flat()) {
+                const strength = material?.userData?.gakumasUniforms?.gkFaceShadow;
+                if (!strength) continue;
+                strength.value = 0;
+                if (!projector || !isFaceMaterial(material) || !mesh.getVertexPosition) continue;
+                if (!mesh.geometry.getAttribute('gkFaceShadowCoord')) {
+                    // Faces differ in how high the eyes sit in the box; the
+                    // shadow is laid out from the eyes.
+                    eyeHeight ??= this.eyeHeightIn(projector);
+                    mesh.updateWorldMatrix(true, false);
+                    const coords = faceShadowCoords(mesh, projector);
+                    for (let index = 1; index < coords.length; index += 3) coords[index] -= eyeHeight;
+                    mesh.geometry.setAttribute('gkFaceShadowCoord', new THREE.BufferAttribute(coords, 3));
                 }
-                if (!this.state.blackFace) {
-                    material.onBeforeCompile = material.userData.facialOriginalOnBeforeCompile;
-                    material.needsUpdate = true;
-                    return;
-                }
-                material.onBeforeCompile = shader => {
-                    const previous = material.userData.facialOriginalOnBeforeCompile;
-                    if (typeof previous === 'function') previous(shader);
-                    const bounds = material.userData.facialBlackFaceBounds;
-                    const minY = Number(bounds?.minY ?? 0);
-                    const spanY = Math.max(Number(bounds?.maxY ?? 1) - minY, 1e-5);
-                    if (shader.vertexShader.includes('varying vec3 vViewPosition;')) shader.vertexShader = shader.vertexShader.replace('varying vec3 vViewPosition;', `varying vec3 vViewPosition;\nvarying float facialBlackFaceY;`);
-                    else shader.vertexShader = `varying float facialBlackFaceY;\n${shader.vertexShader}`;
-                    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\nfacialBlackFaceY = clamp((transformed.y - ${minY.toFixed(8)}) / ${spanY.toFixed(8)}, 0.0, 1.0);`);
-                    if (shader.fragmentShader.includes('varying vec3 vViewPosition;')) shader.fragmentShader = shader.fragmentShader.replace('varying vec3 vViewPosition;', `varying vec3 vViewPosition;\nvarying float facialBlackFaceY;`);
-                    else shader.fragmentShader = `varying float facialBlackFaceY;\n${shader.fragmentShader}`;
-                    const facialBlackCode = `
-// Game black-face is a forehead/eye-area overlay. Fade it out before the
-// lower face instead of darkening the entire face material.
-float facialBlackMask = smoothstep(0.22, 0.62, facialBlackFaceY);
-// Keep the effect close to a warm skin shadow. Equal RGB multiplication made
-// the dark face inherit the cool cyan cast from the current stage lighting.
-vec3 facialBlackWarmShadow = gl_FragColor.rgb * vec3(0.30, 0.13, 0.10);
-gl_FragColor.rgb = mix(gl_FragColor.rgb, facialBlackWarmShadow, facialBlackMask * 0.88);
-`;
-                    const shaderMarkers = ['#include <opaque_fragment>', '#include <tonemapping_fragment>', '#include <encodings_fragment>'];
-                    const marker = shaderMarkers.find(candidate => shader.fragmentShader.includes(candidate));
-                    if (marker) shader.fragmentShader = shader.fragmentShader.replace(marker, `${marker}\n${facialBlackCode}`);
-                    else {
-                        const end = shader.fragmentShader.lastIndexOf('}');
-                        if (end >= 0) shader.fragmentShader = `${shader.fragmentShader.slice(0, end)}${facialBlackCode}${shader.fragmentShader.slice(end)}`;
-                    }
-                };
-                material.needsUpdate = true;
-            });
+                strength.value = 1;
+            }
         }
+    }
+
+    eyeHeightIn(projector) {
+        const iris = this.materialEntries.find(({ material }) => isEyeMaterial(material) && !isHighlightMaterial(material))?.mesh;
+        if (!iris?.getVertexPosition) return 0;
+        iris.updateWorldMatrix(true, false);
+        const coords = faceShadowCoords(iris, projector);
+        // The meshes of a face share one vertex buffer; only its own count here.
+        const heights = Array.from(iris.geometry.index?.array || [], vertex => coords[vertex * 3 + 1]);
+        if (!heights.length) return 0;
+        return heights.reduce((sum, value) => sum + value, 0) / heights.length;
     }
 
     makeOverlayMaterial(texture, { opacity = 1 } = {}) {
@@ -889,7 +869,7 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, facialBlackWarmShadow, facialBlackMask 
                 if (uniforms.gkHasShade) uniforms.gkHasShade.value = starBase.hasShade;
                 delete material.userData.facialStarUniforms;
             }
-            if (material.userData?.facialBaseColor && material.color) material.color.copy(material.userData.facialBaseColor);
+            if (uniforms?.gkFaceShadow) uniforms.gkFaceShadow.value = 0;
             if (material.userData?.facialBaseOpacity !== undefined) material.opacity = material.userData.facialBaseOpacity;
             if (material.userData?.facialBaseTransparent !== undefined) material.transparent = material.userData.facialBaseTransparent;
             material.needsUpdate = true;

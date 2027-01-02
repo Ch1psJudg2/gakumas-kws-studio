@@ -14,20 +14,20 @@ import {
     indexMotionFiles,
     playlistClipIds,
     sortPlaylistByCatalog,
-} from './core.js?v=20261011-stage-cue-rules-v4';
-import { idolAssetUrls, motionAssetUrls, motionAvailability } from './library-client.js?v=20261017-browser-cache-v1';
+} from './core.js?v=20270102-editor-polish';
+import { idolAssetUrls, motionAssetUrls, motionAvailability } from './library-client.js?v=20270102-editor-polish';
 import { idolCostumeVariant, resolveBeatCostume } from './beat-costumes.js?v=20261123-outfits';
 import { GAKUMAS_TEXTURE_KINDS, GAKUMAS_ACTIVE_TEXTURE_KINDS, materialSpecularScale, selectMaterialTextures, setTextureColorSpace, textureDescriptor, textureUsesColorSpace } from './gakumas-materials.js?v=20270102-faces-outfits-shading';
-import { injectActorShader } from './gakumas-shader.js?v=20261212-eye-highlight-v1';
+import { injectActorShader } from './gakumas-shader.js?v=20270102-editor-polish';
 import { actorStencilState, classifyActorPass, configureEyeLayer, placeCharacterShadowLight, shouldCastCharacterShadow, shouldReceiveCharacterShadow } from './gakumas-passes.js?v=20261212-eye-highlight-v1';
-import { HairCoverStage } from './gakumas-hair-cover.js?v=20261202-def-smoothness';
+import { HairCoverStage } from './gakumas-hair-cover.js?v=20270102-editor-polish';
 import { ACTOR_ADDITIONAL_LIGHTS, GAKUMAS_LOOK, actorEnvironmentSample, actorScenePoint, applyGakumasLookUniforms, applySceneActorUniforms, createActorRoomUniforms, createGakumasLookUniformValues, matcapKeyDirection } from './gakumas-look.js?v=20261212-live-shade-v1';
 import { aaLevel } from './gakumas-aa.js?v=20261105-aa-level-v1';
 import { setCaptureMotionBlur } from './gakumas-post.js?v=20261123-bloom-square';
 import { StageRenderer } from './stage-renderer.js?v=20270101-lowmem';
 import { rendererLogicalSize } from './stage-renderer-core.js?v=20261118-live-export-v2';
 import { motionFromPositions } from './gakumas-taa-motion.js?v=20261027-motion-aware-taa-v1';
-import { backgroundDepthBlur, backgroundPanAmount, stagePlateCover, zoomPlateCover } from './beat-player-core.js?v=20261110-hkne-3d-v1';
+import { backgroundDepthBlur, backgroundPanAmount, stagePlateCover, zoomPlateCover } from './beat-player-core.js?v=20270102-editor-polish';
 import { hasGakumasVertexColorAttribute } from './gakumas-outline.js?v=20260909-outline1';
 import {
     LIVE_PORTRAIT_IDOL_ID,
@@ -37,18 +37,18 @@ import {
     shouldPlayLivePortraitTalk,
     shouldShowLivePortrait,
 } from './live-portrait-policy.js?v=20261006-beat-effects-v1';
-import { parsePortraitCue, selectPortraitPerformance, portraitPerformanceCandidates } from './portrait-cues.js?v=20261212-seated-posture-v1';
+import { parsePortraitCue, selectPortraitPerformance, portraitPerformanceCandidates } from './portrait-cues.js?v=20270102-editor-polish';
 import { StageAttentionController } from './stage-attention.js?v=20270101-fast-gaze';
 import { bindVisemeMorphs } from './dialogue-intent.js?v=20261212-seated-posture-v1';
 import { applyTalkMouthProfile, selectTalkMouthProfile, talkArticulationFromPhase } from './tts-lip-sync.js?v=20261209-egao2-lipsync-v1';
-import { SceneDirector } from './scene-director.js?v=20270102-faces-outfits-shading';
+import { SceneDirector } from './scene-director.js?v=20270102-editor-polish';
 import { portraitCrowdBudget } from './portrait-crowd-budget.js?v=20261024-crowd-budget-v1';
 import { configureGlbAnimationTarget, detectLivePortraitFormat } from './live-portrait-model.js';
 import { bindGlbMorphTracks } from './glb-morph-tracks.js?v=20260929-face-primitives-v1';
 import { SecondaryMotion, applyHairRestRotationRebase, rebaseHairAnimationTracks, refreshRestInverseBinds } from './gakumas-secondary-motion.js?v=20270102-physics-continuity';
 import { SecondaryMotionProxy, physicsLead, physicsWorkerSupported } from './secondary-motion-proxy.js?v=20270102-physics-continuity';
-import { FacialEffectsStage } from './facial-effects-stage.js?v=20270102-faces-outfits-shading';
-import { loadResourceLibrary } from './asset-runtime.js?v=20261202-profile-bytes';
+import { FacialEffectsStage } from './facial-effects-stage.js?v=20270102-editor-polish';
+import { loadResourceLibrary } from './asset-runtime.js?v=20270102-editor-polish';
 import { hashModelBytes, readSecondaryMotionProfile, secondaryMotionProfileForModel, verifiedModelHash } from './secondary-motion-profile.js?v=20261119-agitato';
 import {
     SEATED_POSTURE_SPECS,
@@ -1346,7 +1346,9 @@ export class LivePortraitRuntime {
         return clip ? { id: bodyFile.id, clip } : null;
     }
 
-    async playSpeakerCue(speaker, { slideType = '', isCurrent = () => true, firstFrame = false } = {}) {
+    // With `random` the choice between equivalent clips belongs to the caller and
+    // does not depend on what was played before.
+    async playSpeakerCue(speaker, { slideType = '', isCurrent = () => true, firstFrame = false, random = null } = {}) {
         this.cancelPerformance();
         const generation = this.performanceGeneration;
         let cue = parsePortraitCue(speaker, slideType, this.idolId || LIVE_PORTRAIT_IDOL_ID);
@@ -1377,10 +1379,11 @@ export class LivePortraitRuntime {
             ? `${cue.mode}:${cue.gesture}:${cue.bodySelector}:${cue.face}${faceFileSuffix}`
             : `${cue.mode}:${cue.gesture}:${cue.face}${faceFileSuffix}`) + seatedSuffix;
         const catalog = this.catalogItems({ anyCharacter: cue.mode === 'file' || Boolean(cue.faceFile) }).filter(item => motionAvailability(item, this.indexByPack).ready);
-        const previousSelection = key === this.performanceKey ? this.performanceSelection : null;
+        const previousSelection = !random && key === this.performanceKey ? this.performanceSelection : null;
         const item = this.plannedPerformances?.get(speaker) || selectPortraitPerformance(cue, catalog, this.idolId || LIVE_PORTRAIT_IDOL_ID, {
             avoidBody: previousSelection?.body,
             avoidFace: previousSelection?.face,
+            ...(random ? { random } : {}),
         });
         if (!item) return false;
         const currentSelection = this.performanceSelection;
@@ -3265,6 +3268,7 @@ export class LivePortraitRuntime {
             gkEyeHighlightColor: { value: new THREE.Color(0xffffff) },
             gkEyeReflectionColor: { value: new THREE.Color(0xffffff) },
             gkShadowStrength: { value: this.shadowStrength },
+            gkFaceShadow: { value: 0 },
             gkHeadRight: { value: new THREE.Vector3(1, 0, 0) },
             gkRimDirection: { value: new THREE.Vector3(...GAKUMAS_LOOK.rimView) },
             gkRimColor: { value: new THREE.Color(0xffffff) },

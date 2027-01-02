@@ -3,6 +3,7 @@
 // when its logical content changes; unchanged playback frames send "@keep" (~0 bytes overhead).
 
 import type { CharacterMeta, KwsBeat, KwsProject, UnityStatus } from '../types/project';
+import { transitionProgress } from '../../shared/transition.mjs';
 import { findBeatAtTime, render2dOverlayOnly, sampleLipLevel } from './compositor';
 
 export class UnityStageClient {
@@ -54,9 +55,7 @@ export class UnityStageClient {
   }
 
   private overlayKeyFor(project: KwsProject, beat: KwsBeat, localTime: number): string {
-    const transDur = Number(beat.transitionDurationSec) || 0;
-    const inTransition = beat.transition !== 'none' && transDur > 0 && localTime < transDur;
-    const subVisible = localTime >= transDur * 0.72 && Boolean(beat.text?.trim());
+    const inTransition = transitionProgress(project.beats, project.beats.indexOf(beat), beat.startTime + localTime) != null;
     const hasAnimatedProps = (beat.props || []).some(p => p.anim && p.anim !== 'none' && (p.anim === 'float' || localTime < 0.35));
     const bucket = inTransition || hasAnimatedProps ? Math.floor(localTime * 30) : -1;
     const pActors = (beat.actors || []).filter(a => a.kind === '2d-silhouette').map(a => `${a.slot}:${a.dimmed ? 1 : 0}`);
@@ -67,7 +66,8 @@ export class UnityStageClient {
       beat.id,
       project.meta.subtitleStyle,
       project.meta.showSpeakerTagOnPill ? 1 : 0,
-      subVisible ? beat.text : '',
+      beat.text || '',
+      beat.filter,
       beat.speaker,
       beat.speakerDisplayName || '',
       beat.layout,

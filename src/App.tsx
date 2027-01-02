@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  FileCode2,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
   Film,
   Mic,
   Pause,
@@ -11,20 +13,25 @@ import {
   Save,
   Settings,
   SkipBack,
-  SkipForward,
   Subtitles,
+  Trash2,
   Undo2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
+import { TRANSITION_SOUND, transitionSounds } from '../shared/transition.mjs';
 import { api } from './lib/api';
 import { composeStudioFrame, findBeatAtTime } from './lib/compositor';
+import { bgmSpans, formatTimecode, localReflow } from './lib/timeline';
 import { UnityStageClient } from './lib/unity-stage-bridge';
+import { AssetBrowser, type AssetKind } from './components/AssetBrowser';
 import { BeatList } from './components/BeatList';
-import { Inspector } from './components/Inspector';
-import { Timeline } from './components/Timeline';
-import { AssetBrowser } from './components/AssetBrowser';
-import { SettingsModal } from './components/SettingsModal';
+import { flushDrafts } from './components/DraftField';
 import { ExportModal } from './components/ExportModal';
+import { Inspector, type InspectorTab } from './components/Inspector';
 import { ScriptImportModal } from './components/ScriptImportModal';
+import { SettingsModal } from './components/SettingsModal';
+import { Timeline } from './components/Timeline';
 import type {
   CatalogData,
   KwsBeat,
@@ -35,37 +42,20 @@ import type {
   TtsConfig,
 } from './types/project';
 
-function localReflow(doc: KwsProject): KwsProject {
-  const defaultPause = doc.meta?.defaultPauseSec ?? 0.35;
-  let cursor = 0;
-  const beats = (doc.beats || []).map((b, i) => {
-    const transDur = b.transition && b.transition !== 'none' ? Math.max(0.25, b.transitionDurationSec || 0.55) : 0;
-    const pause = Number.isFinite(Number(b.pauseAfterSec)) ? Math.max(0, Number(b.pauseAfterSec)) : defaultPause;
-    const speechDur = b.voice?.durationSec && b.voice.durationSec > 0.1
-      ? b.voice.durationSec
-      : Math.round(Math.min(18, Math.max(1.2, Math.max(2, (b.ttsText || b.text || '').replace(/\s+/g, '').length) / 6 + 0.5)) * 100) / 100;
-    const hold = b.manualDurationSec && b.manualDurationSec > 0.2 ? b.manualDurationSec : speechDur + pause;
-    const duration = Math.round((transDur + hold) * 1000) / 1000;
-    const startTime = Math.round(cursor * 1000) / 1000;
-    const speechStart = Math.round((cursor + transDur) * 1000) / 1000;
-    cursor += duration;
-    return {
-      ...b,
-      id: b.id || `b${String(i + 1).padStart(3, '0')}`,
-      transitionDurationSec: transDur,
-      pauseAfterSec: pause,
-      startTime,
-      speechStart,
-      speechDuration: Math.round(speechDur * 1000) / 1000,
-      duration,
-    };
-  });
-  return {
-    ...doc,
-    meta: { ...doc.meta, totalDuration: Math.round(cursor * 1000) / 1000 },
-    beats,
-  };
-}
+const LIBRARY_TABS: Array<{ id: 'beats' | AssetKind; label: string }> = [
+  { id: 'beats', label: '分镜' },
+  { id: 'body', label: '动作' },
+  { id: 'face', label: '表情' },
+  { id: 'sticker', label: '贴纸' },
+];
+const TIMELINE_HEIGHT_KEY = 'kws-timeline-height';
+const MIN_ZOOM = 18;
+const MAX_ZOOM = 160;
+const UNDO_STEPS = 60;
+// Edits with the same tag within this time are one undo step.
+const SAME_EDIT_MS = 900;
+
+const insertAt = <T,>(list: T[], index: number, item: T) => [...list.slice(0, index), item, ...list.slice(index)];
 
 function buildPreloadPlan(project: KwsProject, activeBeatId: string) {
   const beats = project.beats || [];
@@ -104,29 +94,22 @@ function buildPreloadPlan(project: KwsProject, activeBeatId: string) {
   return { cast, scenes, cues: [] };
 }
 
-function formatTimecode(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  const cs = Math.floor((sec - Math.floor(sec)) * 100);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}:${String(cs).padStart(2, '0')}`;
-}
-
 export default function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [project, setProject] = useState<KwsProject | null>(null);
+  const [project, setProjectState] = useState<KwsProject | null>(null);
   const [catalog, setCatalog] = useState<CatalogData | null>(null);
   const [media, setMedia] = useState<MediaLibrary | null>(null);
   const [ttsConfig, setTtsConfig] = useState<TtsConfig | null>(null);
-  const [packInfo, setPackInfo] = useState<string>('');
+  const [packInfo, setPackInfo] = useState('');
 
   const [selectedBeatId, setSelectedBeatId] = useState('');
-  const [currentTime, setCurrentTime] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [bottomTab, setBottomTab] = useState<'timeline' | 'assets'>('timeline');
+  const [libraryTab, setLibraryTab] = useState<'beats' | AssetKind>('beats');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('line');
   const [pxPerSec, setPxPerSec] = useState(56);
+  const [timelineHeight, setTimelineHeight] = useState(() => Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 276);
 
-  const [undoStack, setUndoStack] = useState<KwsProject[]>([]);
-  const [redoStack, setRedoStack] = useState<KwsProject[]>([]);
+  const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const [dirty, setDirty] = useState(false);
   const [ttsBusy, setTtsBusy] = useState(false);
   const [toast, setToast] = useState('');
@@ -152,30 +135,56 @@ export default function App() {
   const pxPerSecRef = useRef(pxPerSec);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const bgmPlayerRef = useRef<HTMLAudioElement | null>(null);
-  const lastPlayedVoiceBeatRef = useRef<string>('');
-  const playingRef = useRef(false);
-  const timeRef = useRef(0);
-  const projectRef = useRef<KwsProject | null>(null);
+  const transitionPlayerRef = useRef<HTMLAudioElement | null>(null);
   const renderInFlightRef = useRef(false);
   const renderPendingRef = useRef(false);
   const pendingDeltaRef = useRef(0);
   const pendingSeekRef = useRef(false);
   const pendingScrubRef = useRef(false);
+  const stillFrameRef = useRef(0);
   const fpsWindowStartRef = useRef(0);
   const fpsFrameCountRef = useRef(0);
+  const undoRef = useRef<KwsProject[]>([]);
+  const redoRef = useRef<KwsProject[]>([]);
+  const lastEditRef = useRef({ tag: '', at: 0 });
 
-  playingRef.current = playing;
+  // The one place that knows where the playhead is. It is deliberately not React
+  // state: a render must never be able to put an older position back.
+  const timeRef = useRef(0);
+  const playingRef = useRef(false);
+  const projectRef = useRef<KwsProject | null>(null);
+  const selectedRef = useRef('');
+  // Read by the render loop, which must stay the same function: everything that
+  // loads a project hangs on it.
+  const charactersRef = useRef<CatalogData['characters']>([]);
+
   unityActiveRef.current = unityActive;
-  if (!playing) timeRef.current = currentTime;
-  projectRef.current = project;
   pxPerSecRef.current = pxPerSec;
+  charactersRef.current = catalog?.characters || [];
 
-  const syncPlayheadDom = useCallback((t: number) => {
-    if (playheadRef.current) {
-      playheadRef.current.style.left = `${t * pxPerSecRef.current}px`;
-    }
-    if (timeDisplayRef.current) {
-      timeDisplayRef.current.textContent = formatTimecode(t);
+  const setProject = useCallback((next: KwsProject) => {
+    projectRef.current = next;
+    setProjectState(next);
+  }, []);
+
+  const selectBeat = useCallback((beatId: string, { background = false } = {}) => {
+    if (selectedRef.current === beatId) return;
+    selectedRef.current = beatId;
+    // While the picture is moving, redrawing the panels must not hold it up.
+    if (background) startTransition(() => setSelectedBeatId(beatId));
+    else setSelectedBeatId(beatId);
+  }, []);
+
+  const showPlayhead = useCallback((follow = false) => {
+    const time = timeRef.current;
+    if (timeDisplayRef.current) timeDisplayRef.current.textContent = formatTimecode(time);
+    const playhead = playheadRef.current;
+    if (!playhead) return;
+    const x = time * pxPerSecRef.current;
+    playhead.style.transform = `translateX(${x}px)`;
+    const scroller = follow ? playhead.closest<HTMLElement>('.tl-scroll') : null;
+    if (scroller && (x < scroller.scrollLeft || x > scroller.scrollLeft + scroller.clientWidth - 40)) {
+      scroller.scrollLeft = Math.max(0, x - 80);
     }
   }, []);
 
@@ -203,23 +212,6 @@ export default function App() {
     }
     return plist.projects;
   }, []);
-
-  const loadProjectById = useCallback(async (id: string) => {
-    const { project: loaded } = await api.getProject(id);
-    setProject(loaded);
-    setSelectedBeatId(loaded.beats[0]?.id || '');
-    setCurrentTime(loaded.beats[0]?.speechStart || 0);
-    setUndoStack([]);
-    setRedoStack([]);
-    setDirty(false);
-    setPlaying(false);
-  }, []);
-
-  useEffect(() => {
-    refreshLists().then(list => {
-      if (list.length > 0) loadProjectById(list[0].id);
-    }).catch(e => showToast(`初始化失败：${e}`));
-  }, [refreshLists, loadProjectById, showToast]);
 
   // Detect & attach native Unity 6 D3D11 host ONLY when explicitly opted in via KWS_ENABLE_UNITY=1
   useEffect(() => {
@@ -354,15 +346,17 @@ export default function App() {
     };
   }, [unityActive]);
 
-  const preloadPlan = useMemo(() => (project ? buildPreloadPlan(project, selectedBeatId) : null), [project, selectedBeatId]);
-  const preloadKey = useMemo(() => (preloadPlan ? JSON.stringify(preloadPlan) : ''), [preloadPlan]);
+  const preloadKey = useMemo(
+    () => (project ? JSON.stringify(buildPreloadPlan(project, selectedBeatId)) : ''),
+    [project, selectedBeatId]
+  );
 
   useEffect(() => {
-    if (!stageBridge || !preloadPlan || !preloadKey) return;
+    if (!stageBridge || !preloadKey) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       stageBridge
-        .prepare(preloadPlan)
+        .prepare(JSON.parse(preloadKey))
         .then(() => {
           if (!cancelled) setRenderTick(t => t + 1);
         })
@@ -375,7 +369,7 @@ export default function App() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [stageBridge, preloadKey, preloadPlan]);
+  }, [stageBridge, preloadKey]);
 
   const scheduleRender = useCallback((seek = false, deltaSec = 0, scrubbing = false) => {
     const doRender = async (reqSeek: boolean, reqDelta: number, reqScrub: boolean) => {
@@ -398,14 +392,14 @@ export default function App() {
           await unityClientRef.current.renderFrame({
             project: proj,
             timeSec: timeRef.current,
-            characters: catalog?.characters || [],
+            characters: charactersRef.current,
           });
         } else {
           const res = await composeStudioFrame({
             ctx,
             project: proj,
             timeSec: timeRef.current,
-            characters: catalog?.characters || [],
+            characters: charactersRef.current,
             stageBridge: stageBridgeRef.current,
             playing: playingRef.current,
             seek: reqSeek,
@@ -452,76 +446,166 @@ export default function App() {
       }
     };
     void doRender(seek, deltaSec, scrubbing);
-  }, [catalog]);
+  }, []);
 
-  useEffect(() => {
-    if (!playing) scheduleRender(true, 0, false);
-  }, [project, currentTime, playing, stageBridge, renderTick, scheduleRender]);
+  // Redraws the still picture once per screen refresh, however many edits or
+  // pointer moves ask for it.
+  const renderStill = useCallback((scrubbing = false) => {
+    pendingScrubRef.current = scrubbing;
+    if (stillFrameRef.current) return;
+    const draw = () => {
+      stillFrameRef.current = 0;
+      if (!playingRef.current) scheduleRender(true, 0, pendingScrubRef.current);
+    };
+    if (document.hidden) draw();
+    else stillFrameRef.current = requestAnimationFrame(draw);
+  }, [scheduleRender]);
 
-  useEffect(() => {
-    syncPlayheadDom(timeRef.current);
-  }, [pxPerSec, syncPlayheadDom]);
+  const pause = useCallback(() => {
+    if (!playingRef.current) return;
+    playingRef.current = false;
+    setPlaying(false);
+  }, []);
 
-  useEffect(() => {
-    if (!playing) {
-      audioPlayerRef.current?.pause();
-      bgmPlayerRef.current?.pause();
-      lastPlayedVoiceBeatRef.current = '';
-      fpsWindowStartRef.current = 0;
-      fpsFrameCountRef.current = 0;
-      if (fpsDisplayRef.current) fpsDisplayRef.current.textContent = '';
+  const seekTo = useCallback((timeSec: number, { scrubbing = false, beatId = '' } = {}) => {
+    const proj = projectRef.current;
+    if (!proj) return;
+    pause();
+    timeRef.current = Math.max(0, Math.min(proj.meta.totalDuration || 0, timeSec));
+    showPlayhead();
+    const id = beatId || findBeatAtTime(proj, timeRef.current).beat?.id || '';
+    selectBeat(id, { background: scrubbing });
+    renderStill(scrubbing);
+  }, [pause, renderStill, selectBeat, showPlayhead]);
+
+  const seekToBeat = useCallback((beatId: string) => {
+    const beat = projectRef.current?.beats.find(b => b.id === beatId);
+    if (beat) seekTo(beat.speechStart ?? beat.startTime, { beatId });
+  }, [seekTo]);
+
+  const togglePlay = useCallback(() => {
+    if (playingRef.current) {
+      pause();
       return;
     }
+    flushDrafts();
+    const proj = projectRef.current;
+    if (!proj) return;
+    if (timeRef.current >= (proj.meta.totalDuration || 0) - 0.02) timeRef.current = 0;
+    playingRef.current = true;
+    setPlaying(true);
+  }, [pause]);
 
+  // Shows a freshly loaded project from its first line.
+  const openProject = useCallback((next: KwsProject) => {
+    undoRef.current = [];
+    redoRef.current = [];
+    lastEditRef.current = { tag: '', at: 0 };
+    setHistory({ undo: 0, redo: 0 });
+    setDirty(false);
+    setProject(next);
+    selectedRef.current = '';
+    const first = next.beats[0];
+    seekTo(first?.speechStart || 0, { beatId: first?.id || '' });
+  }, [seekTo, setProject]);
+
+  const loadProjectById = useCallback(async (id: string) => {
+    openProject((await api.getProject(id)).project);
+  }, [openProject]);
+
+  useEffect(() => {
+    refreshLists().then(list => {
+      if (list.length > 0) return loadProjectById(list[0].id);
+    }).catch(e => showToast(`初始化失败：${e}`));
+  }, [refreshLists, loadProjectById, showToast]);
+
+  useEffect(() => {
+    if (project) timeRef.current = Math.min(timeRef.current, project.meta.totalDuration || 0);
+    showPlayhead();
+    renderStill();
+  }, [project, catalog, stageBridge, renderTick, renderStill, showPlayhead]);
+
+  useEffect(() => {
+    showPlayhead(true);
+  }, [pxPerSec, showPlayhead]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const voice = (audioPlayerRef.current ??= new Audio());
+    const bgm = (bgmPlayerRef.current ??= Object.assign(new Audio(), { loop: true }));
+    const swoosh = (transitionPlayerRef.current ??= Object.assign(new Audio(TRANSITION_SOUND.url), { preload: 'auto', volume: TRANSITION_SOUND.volume }));
+    let voiceBeatId = '';
+    let bgmStart = -1;
+    let bgmFile = '';
+    let soundsOf: KwsBeat[] | null = null;
+    let sounds: Array<{ time: number }> = [];
+    let spans: ReturnType<typeof bgmSpans> = [];
     let raf = 0;
     let lastTs = performance.now();
     fpsWindowStartRef.current = lastTs;
     fpsFrameCountRef.current = 0;
 
     const step = (now: number) => {
-      const dt = Math.min(0.1, (now - lastTs) / 1000);
-      lastTs = now;
       const proj = projectRef.current;
-      if (!proj) return;
-      const next = timeRef.current + dt;
-      const total = proj.meta.totalDuration || 1;
-
-      if (next >= total) {
-        timeRef.current = 0;
-        syncPlayheadDom(0);
-        setCurrentTime(0);
-        setPlaying(false);
+      if (!proj || !playingRef.current) return;
+      const dt = Math.max(0, Math.min(0.1, (now - lastTs) / 1000));
+      lastTs = now;
+      const from = timeRef.current;
+      const time = from + dt;
+      const total = proj.meta.totalDuration || 0;
+      if (time >= total) {
+        timeRef.current = total;
+        showPlayhead();
+        pause();
         return;
       }
+      timeRef.current = time;
+      showPlayhead(true);
 
-      timeRef.current = next;
-      syncPlayheadDom(next);
+      if (soundsOf !== proj.beats) {
+        soundsOf = proj.beats;
+        sounds = transitionSounds(proj.beats);
+        spans = bgmSpans(proj);
+      }
 
-      const { beat } = findBeatAtTime(proj, next);
+      const { beat } = findBeatAtTime(proj, time);
       if (beat) {
-        setSelectedBeatId(prev => (prev === beat.id ? prev : beat.id));
-        if (
-          beat.voice?.audioUrl &&
-          !beat.voice.mocked &&
-          next >= (beat.speechStart ?? beat.startTime) &&
-          lastPlayedVoiceBeatRef.current !== beat.id
-        ) {
-          lastPlayedVoiceBeatRef.current = beat.id;
-          if (!audioPlayerRef.current) audioPlayerRef.current = new Audio();
-          audioPlayerRef.current.src = beat.voice.audioUrl;
-          audioPlayerRef.current.currentTime = Math.max(0, next - (beat.speechStart ?? beat.startTime));
-          audioPlayerRef.current.play().catch(() => {});
-        }
-        if (beat.bgm?.action === 'play' && beat.bgm.file) {
-          if (!bgmPlayerRef.current) {
-            bgmPlayerRef.current = new Audio();
-            bgmPlayerRef.current.loop = true;
+        selectBeat(beat.id, { background: true });
+        const speech = beat.speechStart ?? beat.startTime;
+        if (beat.voice?.audioUrl && !beat.voice.mocked && time >= speech && voiceBeatId !== beat.id) {
+          voiceBeatId = beat.id;
+          const offset = time - speech;
+          if (offset < (beat.voice.durationSec || Infinity)) {
+            voice.src = beat.voice.audioUrl;
+            voice.currentTime = offset;
+            voice.play().catch(() => {});
           }
-          if (!bgmPlayerRef.current.src.endsWith(beat.bgm.file)) bgmPlayerRef.current.src = beat.bgm.file;
-          bgmPlayerRef.current.volume = Math.max(0, Math.min(1, beat.bgm.volume ?? 0.35));
-          if (bgmPlayerRef.current.paused) bgmPlayerRef.current.play().catch(() => {});
-        } else if (beat.bgm?.action === 'stop') {
-          bgmPlayerRef.current?.pause();
+        }
+      }
+
+      if (sounds.some(sound => sound.time >= from && sound.time < time)) {
+        swoosh.currentTime = 0;
+        swoosh.play().catch(() => {});
+      }
+
+      const span = spans.find(s => time >= s.start && time < s.end);
+      if (!span) {
+        if (!bgm.paused) bgm.pause();
+        bgmStart = -1;
+      } else {
+        bgm.volume = Math.max(0, Math.min(1, span.volume));
+        if (bgmStart !== span.start || bgmFile !== span.file) {
+          bgmStart = span.start;
+          bgmFile = span.file;
+          const offset = time - span.start;
+          const begin = () => {
+            bgm.currentTime = bgm.duration > 0 ? offset % bgm.duration : 0;
+            if (playingRef.current) bgm.play().catch(() => {});
+          };
+          if (bgm.getAttribute('src') !== span.file) {
+            bgm.onloadedmetadata = begin;
+            bgm.src = span.file;
+          } else if (bgm.readyState > 0) begin();
         }
       }
 
@@ -532,105 +616,127 @@ export default function App() {
     raf = requestAnimationFrame(step);
     return () => {
       cancelAnimationFrame(raf);
-      setCurrentTime(timeRef.current);
+      for (const player of [voice, bgm, swoosh]) player.pause();
+      fpsWindowStartRef.current = 0;
+      fpsFrameCountRef.current = 0;
+      if (fpsDisplayRef.current) fpsDisplayRef.current.textContent = '';
+      renderStill();
     };
-  }, [playing, scheduleRender, syncPlayheadDom]);
+  }, [playing, pause, renderStill, scheduleRender, selectBeat, showPlayhead]);
 
-  const commitProject = useCallback((updater: (prev: KwsProject) => KwsProject) => {
-    setProject(prev => {
-      if (!prev) return prev;
-      const next = localReflow(updater(prev));
-      setUndoStack(u => [...u.slice(-60), prev]);
-      setRedoStack([]);
-      setDirty(true);
-      return next;
-    });
+  const noteHistory = useCallback(() => {
+    setHistory({ undo: undoRef.current.length, redo: redoRef.current.length });
+    setDirty(true);
   }, []);
 
-  const handleUndo = useCallback(() => {
-    setUndoStack(u => {
-      if (!u.length || !project) return u;
-      const prev = u[u.length - 1];
-      setRedoStack(r => [...r, project]);
-      setProject(prev);
-      setDirty(true);
-      return u.slice(0, -1);
-    });
-  }, [project]);
+  const commitProject = useCallback((updater: (prev: KwsProject) => KwsProject, tag = '') => {
+    const prev = projectRef.current;
+    if (!prev) return;
+    const changed = updater(prev);
+    if (changed === prev) return;
+    const now = performance.now();
+    const last = lastEditRef.current;
+    if (!tag || last.tag !== tag || now - last.at > SAME_EDIT_MS) {
+      undoRef.current = [...undoRef.current.slice(1 - UNDO_STEPS), prev];
+    }
+    lastEditRef.current = { tag, at: now };
+    redoRef.current = [];
+    setProject(localReflow(changed));
+    noteHistory();
+  }, [noteHistory, setProject]);
 
-  const handleRedo = useCallback(() => {
-    setRedoStack(r => {
-      if (!r.length || !project) return r;
-      const next = r[r.length - 1];
-      setUndoStack(u => [...u, project]);
-      setProject(next);
-      setDirty(true);
-      return r.slice(0, -1);
-    });
-  }, [project]);
+  const changeBeat = useCallback((beatId: string, updater: (beat: KwsBeat) => KwsBeat, tag?: string) => {
+    commitProject(p => ({ ...p, beats: p.beats.map(b => (b.id === beatId ? updater(b) : b)) }), tag);
+  }, [commitProject]);
+
+  const travel = useCallback((from: React.RefObject<KwsProject[]>, to: React.RefObject<KwsProject[]>) => {
+    flushDrafts();
+    const current = projectRef.current;
+    const next = from.current.at(-1);
+    if (!current || !next) return;
+    from.current = from.current.slice(0, -1);
+    to.current = [...to.current, current];
+    lastEditRef.current = { tag: '', at: 0 };
+    setProject(next);
+    noteHistory();
+    if (!next.beats.some(b => b.id === selectedRef.current)) seekTo(timeRef.current);
+  }, [noteHistory, seekTo, setProject]);
+
+  const handleUndo = useCallback(() => travel(undoRef, redoRef), [travel]);
+  const handleRedo = useCallback(() => travel(redoRef, undoRef), [travel]);
 
   const handleSave = useCallback(async () => {
-    if (!project) return;
+    flushDrafts();
+    const sent = projectRef.current;
+    if (!sent) return;
     try {
-      const { project: saved } = await api.saveProject(project.id, project);
-      setProject(saved);
-      setDirty(false);
+      const { project: saved } = await api.saveProject(sent.id, sent);
+      // Keep what was edited while the file was being written.
+      if (projectRef.current === sent) {
+        setProject(saved);
+        setDirty(false);
+      }
       await refreshLists();
       showToast('工程已保存');
     } catch (e) {
       showToast(`保存失败：${e}`);
     }
-  }, [project, refreshLists, showToast]);
+  }, [refreshLists, setProject, showToast]);
+
+  const stepBeat = useCallback((dir: -1 | 1) => {
+    const beats = projectRef.current?.beats || [];
+    const next = beats[beats.findIndex(b => b.id === selectedRef.current) + dir];
+    if (next) seekToBeat(next.id);
+  }, [seekToBeat]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        handleSave();
+      const el = e.target as HTMLElement;
+      const isSlider = el instanceof HTMLInputElement && el.type === 'range';
+      const isTyping = el.isContentEditable || ['TEXTAREA', 'SELECT'].includes(el.tagName)
+        || (el instanceof HTMLInputElement && !['range', 'checkbox', 'button'].includes(el.type));
+      const key = e.key.toLowerCase();
+      if (e.ctrlKey || e.metaKey) {
+        if (key === 's') {
+          e.preventDefault();
+          void handleSave();
+        } else if ((key === 'z' || key === 'y') && !isTyping) {
+          e.preventDefault();
+          if (key === 'y' || e.shiftKey) handleRedo();
+          else handleUndo();
+        }
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !isEditing) {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-        return;
-      }
-      if (isEditing) return;
+      if (isTyping || settingsOpen || exportOpen || scriptOpen) return;
       if (e.code === 'Space') {
         e.preventDefault();
-        setPlaying(p => !p);
-      } else if (e.key === 'ArrowLeft') {
+        if (!e.repeat) togglePlay();
+      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !isSlider) {
         e.preventDefault();
-        setCurrentTime(t => Math.max(0, t - 1 / (project?.meta.fps || 60)));
-      } else if (e.key === 'ArrowRight') {
+        const frame = 1 / (projectRef.current?.meta.fps || 60);
+        seekTo(timeRef.current + (e.key === 'ArrowLeft' ? -frame : frame));
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        if (isSlider) return;
         e.preventDefault();
-        setCurrentTime(t => Math.min(project?.meta.totalDuration || 1, t + 1 / (project?.meta.fps || 60)));
+        stepBeat(e.key === 'ArrowUp' ? -1 : 1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSave, handleUndo, handleRedo, project]);
+  }, [exportOpen, handleRedo, handleSave, handleUndo, scriptOpen, seekTo, settingsOpen, stepBeat, togglePlay]);
 
   const selectedBeat = useMemo(
     () => project?.beats.find(b => b.id === selectedBeatId) || project?.beats[0] || null,
     [project, selectedBeatId]
   );
 
-  const handleSelectBeat = (beat: KwsBeat) => {
-    setSelectedBeatId(beat.id);
-    setPlaying(false);
-    setCurrentTime(beat.speechStart ?? beat.startTime);
-  };
-
-  const handleAddBeat = () => {
-    if (!project) return;
-    const idx = project.beats.findIndex(b => b.id === selectedBeatId);
-    const ref = project.beats[idx] || project.beats[project.beats.length - 1];
-    const newId = `b${String(Date.now()).slice(-5)}`;
+  const handleAddBeat = useCallback(() => {
+    const proj = projectRef.current;
+    if (!proj) return;
+    const idx = proj.beats.findIndex(b => b.id === selectedRef.current);
+    const ref = proj.beats[idx] || proj.beats[proj.beats.length - 1];
     const newBeat: KwsBeat = {
-      id: newId,
+      id: `b${String(Date.now()).slice(-8)}`,
       speaker: ref?.speaker || 'fktn',
       text: '新台词内容……',
       ttsText: '',
@@ -644,43 +750,34 @@ export default function App() {
       filter: 'none',
       bgm: { action: 'keep', file: '', volume: 0.45 },
       sfx: [],
-      pauseAfterSec: project.meta.defaultPauseSec ?? 0.35,
+      pauseAfterSec: proj.meta.defaultPauseSec ?? 0.35,
       startTime: 0,
       speechStart: 0,
       speechDuration: 1.8,
       duration: 2.15,
     };
-    commitProject(p => {
-      const next = [...p.beats];
-      next.splice(idx >= 0 ? idx + 1 : next.length, 0, newBeat);
-      return { ...p, beats: next };
-    });
-    setSelectedBeatId(newId);
-  };
+    commitProject(p => ({ ...p, beats: insertAt(p.beats, idx >= 0 ? idx + 1 : p.beats.length, newBeat) }));
+    seekToBeat(newBeat.id);
+  }, [commitProject, seekToBeat]);
 
-  const handleDuplicateBeat = (beatId: string) => {
-    commitProject(p => {
-      const idx = p.beats.findIndex(b => b.id === beatId);
-      if (idx < 0) return p;
-      const copy = structuredClone(p.beats[idx]);
-      copy.id = `b${String(Date.now()).slice(-5)}`;
-      copy.voice = undefined;
-      const next = [...p.beats];
-      next.splice(idx + 1, 0, copy);
-      return { ...p, beats: next };
-    });
-  };
+  const handleDuplicateBeat = useCallback((beatId: string) => {
+    const source = projectRef.current?.beats.find(b => b.id === beatId);
+    if (!source) return;
+    const copy = { ...structuredClone(source), id: `b${String(Date.now()).slice(-8)}`, voice: undefined };
+    commitProject(p => ({ ...p, beats: insertAt(p.beats, p.beats.indexOf(source) + 1, copy) }));
+    seekToBeat(copy.id);
+  }, [commitProject, seekToBeat]);
 
-  const handleDeleteBeat = (beatId: string) => {
-    commitProject(p => {
-      if (p.beats.length <= 1) return p;
-      const next = p.beats.filter(b => b.id !== beatId);
-      if (selectedBeatId === beatId) setSelectedBeatId(next[0]?.id || '');
-      return { ...p, beats: next };
-    });
-  };
+  const handleDeleteBeat = useCallback((beatId: string) => {
+    const beats = projectRef.current?.beats || [];
+    const idx = beats.findIndex(b => b.id === beatId);
+    if (idx < 0 || beats.length <= 1) return;
+    const neighbour = beats[idx + 1] || beats[idx - 1];
+    commitProject(p => ({ ...p, beats: p.beats.filter(b => b.id !== beatId) }));
+    seekToBeat(neighbour.id);
+  }, [commitProject, seekToBeat]);
 
-  const handleMoveBeat = (beatId: string, dir: -1 | 1) => {
+  const handleMoveBeat = useCallback((beatId: string, dir: -1 | 1) => {
     commitProject(p => {
       const idx = p.beats.findIndex(b => b.id === beatId);
       const target = idx + dir;
@@ -689,41 +786,38 @@ export default function App() {
       [next[idx], next[target]] = [next[target], next[idx]];
       return { ...p, beats: next };
     });
-  };
+    seekToBeat(beatId);
+  }, [commitProject, seekToBeat]);
 
-  const handleSynthesizeLine = async (beat: KwsBeat, force = true) => {
-    if (!project) return;
+  const handleSynthesizeLine = useCallback(async (beatId: string) => {
+    flushDrafts();
+    const proj = projectRef.current;
+    const beat = proj?.beats.find(b => b.id === beatId);
+    if (!proj || !beat) return;
     setTtsBusy(true);
     try {
       const res = await api.synthesizeLine({
-        projectId: project.id,
+        projectId: proj.id,
         beatId: beat.id,
         speaker: beat.speaker,
         displayText: beat.text,
         ttsText: beat.ttsText,
         caption: beat.irodoriCaption,
-        force,
+        force: true,
       });
-      commitProject(p => ({
-        ...p,
-        beats: p.beats.map(b =>
-          b.id === beat.id
-            ? {
-                ...b,
-                voice: {
-                  status: res.mocked ? 'mock' : 'ready',
-                  audioRelPath: res.audioRelPath,
-                  audioUrl: res.audioUrl,
-                  durationSec: res.durationSec,
-                  lipCurve: res.lipCurve,
-                  fingerprint: res.fingerprint,
-                  mocked: res.mocked,
-                  spokenText: res.spokenText,
-                  voiceId: res.voiceId,
-                },
-              }
-            : b
-        ),
+      changeBeat(beat.id, b => ({
+        ...b,
+        voice: {
+          status: res.mocked ? 'mock' : 'ready',
+          audioRelPath: res.audioRelPath,
+          audioUrl: res.audioUrl,
+          durationSec: res.durationSec,
+          lipCurve: res.lipCurve,
+          fingerprint: res.fingerprint,
+          mocked: res.mocked,
+          spokenText: res.spokenText,
+          voiceId: res.voiceId,
+        },
       }));
       showToast(res.mocked ? `占位配音时长 ${res.durationSec}s` : `Irodori 配音成功 (${res.durationSec}s)`);
     } catch (e) {
@@ -731,17 +825,18 @@ export default function App() {
     } finally {
       setTtsBusy(false);
     }
-  };
+  }, [changeBeat, showToast]);
 
   const handleBatchTts = async () => {
-    if (!project) return;
+    flushDrafts();
+    const proj = projectRef.current;
+    if (!proj) return;
     setTtsBusy(true);
     try {
-      const res = await api.batchSynthesize({ projectId: project.id, project });
+      const res = await api.batchSynthesize({ projectId: proj.id, project: proj });
       setProject(res.project);
       setDirty(false);
-      const okCount = res.results.filter(r => r.ok).length;
-      showToast(`批量配音完成：${okCount} 句已对齐时间轴`);
+      showToast(`批量配音完成：${res.results.filter(r => r.ok).length} 句已对齐时间轴`);
     } catch (e) {
       showToast(`批量配音失败：${e}`);
     } finally {
@@ -758,14 +853,11 @@ export default function App() {
       save: true,
     });
     await refreshLists();
-    setProject(created);
-    setSelectedBeatId(created.beats[0]?.id || '');
-    setCurrentTime(0);
-    setDirty(false);
+    openProject(created);
     showToast(`已创建：${created.meta.title}`);
   };
 
-  const handleUploadMedia = async (group: 'backgrounds' | 'props' | 'bgm' | 'sfx', file: File) => {
+  const handleUploadMedia = useCallback(async (group: 'backgrounds' | 'props' | 'bgm' | 'sfx', file: File) => {
     try {
       const up = await api.uploadMedia(group, file);
       const { media: nextMedia } = await api.getMedia();
@@ -776,135 +868,138 @@ export default function App() {
       showToast(`上传失败：${e}`);
       return null;
     }
-  };
+  }, [showToast]);
 
-  const handlePreviewAudio = (url: string) => {
-    if (!audioPlayerRef.current) audioPlayerRef.current = new Audio();
-    audioPlayerRef.current.src = url;
-    audioPlayerRef.current.currentTime = 0;
-    audioPlayerRef.current.play().catch(() => {});
-  };
+  const handlePreviewAudio = useCallback((url: string) => {
+    pause();
+    const player = (audioPlayerRef.current ??= new Audio());
+    player.src = url;
+    player.play().catch(() => {});
+  }, [pause]);
 
-  const handleCaptureCamera = () => {
+  const setCamera = useCallback((pose: KwsBeat['customCamera']) => {
+    changeBeat(selectedRef.current, b => ({
+      ...b,
+      customCamera: pose,
+      manualOverrides: { ...(b.manualOverrides || {}), camera: Boolean(pose) },
+    }));
+  }, [changeBeat]);
+
+  const handleCaptureCamera = useCallback(() => {
     const pose = stageBridgeRef.current?.getCurrentCameraPose();
-    if (!pose || !selectedBeat) {
+    if (!pose) {
       showToast('当前尚未激活 3D 机位');
       return;
     }
-    commitProject(p => ({
-      ...p,
-      beats: p.beats.map(b =>
-        b.id === selectedBeat.id
-          ? { ...b, customCamera: pose, manualOverrides: { ...(b.manualOverrides || {}), camera: true } }
-          : b
-      ),
-    }));
+    setCamera(pose);
     showToast('已记录当前机位');
+  }, [setCamera, showToast]);
+
+  const handleResetCamera = useCallback(() => setCamera(null), [setCamera]);
+
+  const handleApplyAsset = useCallback((kind: AssetKind, value: string, actorIndex: number) => {
+    changeBeat(selectedRef.current, b => {
+      if (kind === 'sticker') {
+        return { ...b, props: [...(b.props || []), { id: `stk-${Date.now()}`, src: value, x: 0.82, y: 0.30, scale: 0.78, anim: 'pop' }] };
+      }
+      return { ...b, actors: b.actors.map((a, i) => (i === actorIndex ? { ...a, [kind === 'body' ? 'cue' : 'face']: value } : a)) };
+    });
+  }, [changeBeat]);
+
+  const handleScrub = useCallback((timeSec: number, done: boolean) => seekTo(timeSec, { scrubbing: !done }), [seekTo]);
+  const handlePick = useCallback((beatId: string, timeSec: number) => seekTo(timeSec, { beatId }), [seekTo]);
+  const handlePickTransition = useCallback((beatId: string) => {
+    const beat = projectRef.current?.beats.find(b => b.id === beatId);
+    if (!beat) return;
+    setInspectorTab('picture');
+    seekTo(beat.startTime, { beatId });
+  }, [seekTo]);
+  const openScript = useCallback(() => { flushDrafts(); setScriptOpen(true); }, []);
+
+  const resizeTimeline = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startHeight = timelineHeight;
+    let height = startHeight;
+    const onMove = (ev: PointerEvent) => {
+      height = Math.round(Math.max(170, Math.min(window.innerHeight - 320, startHeight + startY - ev.clientY)));
+      setTimelineHeight(height);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      localStorage.setItem(TIMELINE_HEIGHT_KEY, String(height));
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   };
 
-  const handleResetCamera = () => {
-    if (!selectedBeat) return;
-    commitProject(p => ({
-      ...p,
-      beats: p.beats.map(b =>
-        b.id === selectedBeat.id
-          ? { ...b, customCamera: null, manualOverrides: { ...(b.manualOverrides || {}), camera: false } }
-          : b
-      ),
-    }));
-  };
-
-  const toggleSubtitleStyle = () => {
-    commitProject(p => ({
-      ...p,
-      meta: {
-        ...p.meta,
-        subtitleStyle: p.meta.subtitleStyle === 'bilibili-pill' ? 'game-adv' : 'bilibili-pill',
-      },
-    }));
-  };
+  const setMeta = (patch: Partial<KwsProject['meta']>) => commitProject(p => ({ ...p, meta: { ...p.meta, ...patch } }));
+  const isAdvSubtitle = project?.meta.subtitleStyle === 'game-adv';
+  const zoomBy = (factor: number) => setPxPerSec(v => Math.round(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, v * factor))));
 
   return (
-    <div className="kws-shell">
-      {/* Clean GSS 48px Topbar */}
+    <div className="kws-shell" style={{ '--timeline-height': `${timelineHeight}px` } as React.CSSProperties}>
       <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark">✳</div>
-          <span>初星怪文书工坊</span>
-        </div>
-        <div className="top-divider" />
-
-        <select
-          className="top-project-select"
-          value={project?.id || ''}
-          onChange={e => loadProjectById(e.target.value)}
-        >
-          {projects.map(p => (
-            <option key={p.id} value={p.id}>{p.title} ({p.beatCount})</option>
-          ))}
+        <div className="brand"><div className="brand-mark">✦</div>初星怪文书工坊</div>
+        <select className="select top-project" value={project?.id || ''} onChange={e => void loadProjectById(e.target.value)} title="切换工程">
+          {projects.map(p => <option key={p.id} value={p.id}>{p.title}（{p.beatCount} 句）</option>)}
         </select>
-
-        <button className="top-button" onClick={handleNewProject} title="新建工程">
-          <Plus size={13} /> 新建
-        </button>
-        <button className="top-button" onClick={handleSave} title="保存 (Ctrl+S)">
-          <Save size={13} /> 保存{dirty ? ' *' : ''}
-        </button>
+        <button className="icon-button" onClick={handleNewProject} title="新建工程"><Plus size={16} /></button>
+        <button className="icon-button" onClick={handleSave} title="保存 (Ctrl+S)"><Save size={15} /></button>
+        <span className="save-state">{dirty ? '未保存' : '已保存'}</span>
 
         <div className="top-actions">
-          <button className="top-button" onClick={() => setScriptOpen(true)}>
-            <FileCode2 size={13} /> 剧本
-          </button>
           <button className="top-button" onClick={handleBatchTts} disabled={ttsBusy || !project}>
-            <Mic size={13} /> {ttsBusy ? '配音中...' : `配音 (${ttsConfig?.mode === 'irodori' ? 'Irodori' : '占位'})`}
+            <Mic size={14} /> {ttsBusy ? '配音中…' : `全部配音${ttsConfig?.mode === 'irodori' ? '' : '（占位）'}`}
           </button>
-          <button className="top-button" onClick={() => setSettingsOpen(true)}>
-            <Settings size={13} /> 设置
-          </button>
-          <button className="top-button primary" onClick={() => setExportOpen(true)} disabled={!project}>
-            <Film size={13} /> 导出 MP4
+          <button className="icon-button" onClick={() => setSettingsOpen(true)} title="设置"><Settings size={16} /></button>
+          <button className="top-button primary" onClick={() => { flushDrafts(); pause(); setExportOpen(true); }} disabled={!project}>
+            <Film size={14} /> 导出
           </button>
         </div>
       </header>
 
-      {/* Main 3-Column GSS Workspace */}
       <div className="workspace">
-        <BeatList
-          beats={project?.beats || []}
-          selectedBeatId={selectedBeat?.id || ''}
-          characters={catalog?.characters || []}
-          onSelect={handleSelectBeat}
-          onAdd={handleAddBeat}
-          onDuplicate={handleDuplicateBeat}
-          onDelete={handleDeleteBeat}
-          onMove={handleMoveBeat}
-          onOpenScriptImport={() => setScriptOpen(true)}
-        />
+        <aside className="left-panel panel">
+          <div className="panel-tabs">
+            {LIBRARY_TABS.map(t => (
+              <button key={t.id} className={t.id === libraryTab ? 'active' : ''} onClick={() => setLibraryTab(t.id)}>{t.label}</button>
+            ))}
+          </div>
+          {libraryTab === 'beats' ? (
+            <BeatList
+              beats={project?.beats || []}
+              selectedBeatId={selectedBeat?.id || ''}
+              characters={catalog?.characters || []}
+              onSelect={seekToBeat}
+              onAdd={handleAddBeat}
+              onDuplicate={handleDuplicateBeat}
+              onDelete={handleDeleteBeat}
+              onMove={handleMoveBeat}
+              onOpenScriptImport={openScript}
+            />
+          ) : (
+            <AssetBrowser kind={libraryTab} catalog={catalog} actors={selectedBeat?.actors || []} onApply={handleApplyAsset} />
+          )}
+        </aside>
 
-        <main className="center">
+        <main className="center panel">
           <div className="preview-head">
-            <div className="preview-title">
-              <span className="orange-dot" />
-              <strong>场景预览</strong>
-              <span>·</span>
-              <span>{selectedBeat?.id || '-'} / {selectedBeat?.layout || '-'} / {selectedBeat?.shot || '-'}</span>
-              <span ref={fpsDisplayRef} style={{ color: '#8fd1ac', fontVariantNumeric: 'tabular-nums', fontSize: 11 }} />
-            </div>
+            <span className="preview-title">预览</span>
+            <span className="stage-state" title={packInfo}>
+              <i className={stageStatus.phase === 'error' ? 'error' : stageStatus.phase === 'ready' ? '' : 'busy'} />
+              {stageStatus.message}
+            </span>
+            <span ref={fpsDisplayRef} className="fps" />
             <div className="preview-tools">
-              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(project?.meta.showSpeakerTagOnPill)}
-                  onChange={e => commitProject(p => ({ ...p, meta: { ...p.meta, showSpeakerTagOnPill: e.target.checked } }))}
-                />
-                名牌
+              <label className="switch-label">名牌
+                <input type="checkbox" className="switch" checked={Boolean(project?.meta.showSpeakerTagOnPill)} onChange={e => setMeta({ showSpeakerTagOnPill: e.target.checked })} />
               </label>
-              <button className="text-button" onClick={toggleSubtitleStyle}>
-                <Subtitles size={12} /> {project?.meta.subtitleStyle === 'game-adv' ? '游戏 ADV 框' : '视频圆角框'}
+              <button className="text-button" onClick={() => setMeta({ subtitleStyle: isAdvSubtitle ? 'bilibili-pill' : 'game-adv' })} title="切换字幕样式">
+                <Subtitles size={14} /> {isAdvSubtitle ? '游戏对话框' : '圆角字幕'}
               </button>
-              <button className="text-button" onClick={() => scheduleRender(true)}>
-                <RefreshCw size={12} /> 刷新
-              </button>
+              <button className="icon-button" onClick={() => renderStill()} title="刷新画面"><RefreshCw size={14} /></button>
             </div>
           </div>
 
@@ -912,236 +1007,77 @@ export default function App() {
             <div ref={viewportRef} className="viewport">
               {!unityActive && (
                 <>
-                  <canvas
-                    ref={bgCanvasRef}
-                    width={1280}
-                    height={720}
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      width: '100%',
-                      height: '100%',
-                      pointerEvents: 'none',
-                      zIndex: 0,
-                    }}
-                  />
-                  {/* Same-Origin 3D WebGL Engine Host (fallback when Unity is not active) */}
-                  <iframe
-                    ref={iframeRef}
-                    src="/engine/stage-host.html"
-                    title="Gakumas 3D Engine"
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      width: '100%',
-                      height: '100%',
-                      border: 0,
-                      opacity: 0.001,
-                      pointerEvents: 'none',
-                      zIndex: 1,
-                    }}
-                  />
-                  <canvas
-                    ref={canvasRef}
-                    width={1280}
-                    height={720}
-                    className="stage-master-canvas"
-                    style={{ position: 'relative', zIndex: 2, background: 'transparent' }}
-                  />
+                  <canvas ref={bgCanvasRef} width={1280} height={720} className="stage-layer" style={{ zIndex: 0 }} />
+                  {/* Same-origin 3D WebGL engine host (used whenever Unity is not active) */}
+                  <iframe ref={iframeRef} src="/engine/stage-host.html" title="Gakumas 3D Engine" className="stage-layer" style={{ zIndex: 1, opacity: 0.001 }} />
+                  <canvas ref={canvasRef} width={1280} height={720} className="stage-layer" style={{ zIndex: 2 }} />
                 </>
               )}
-              {unityActive && (
-                <canvas
-                  ref={canvasRef}
-                  width={1280}
-                  height={720}
-                  style={{ display: 'none' }}
-                />
-              )}
-              {stageStatus.phase !== 'ready' && (
-                <div className="viewport-status">{stageStatus.message}</div>
-              )}
+              {unityActive && <canvas ref={canvasRef} width={1280} height={720} style={{ display: 'none' }} />}
             </div>
           </section>
-
-          {/* GSS Bottom Dock: Timeline + Real VMD Asset Browser */}
-          <div className="bottom-dock">
-            <div className="bottom-head">
-              <div className="bottom-tabs">
-                <button
-                  className={`bottom-tab ${bottomTab === 'timeline' ? 'active' : ''}`}
-                  onClick={() => setBottomTab('timeline')}
-                >
-                  时间轴
-                </button>
-                <button
-                  className={`bottom-tab ${bottomTab === 'assets' ? 'active' : ''}`}
-                  onClick={() => setBottomTab('assets')}
-                >
-                  动作与素材库 ({(catalog?.bodyMotions?.length || 0) + (catalog?.faceMotions?.length || 0)})
-                </button>
-              </div>
-
-              <div className="timeline-controls">
-                <button className="icon-button" onClick={handleUndo} disabled={!undoStack.length} title="撤销 (Ctrl+Z)">
-                  <Undo2 size={13} />
-                </button>
-                <button className="icon-button" onClick={handleRedo} disabled={!redoStack.length} title="重做 (Ctrl+Shift+Z)">
-                  <Redo2 size={13} />
-                </button>
-                <div className="top-divider" style={{ height: 15 }} />
-                <button className="icon-button" onClick={() => { setPlaying(false); setCurrentTime(0); }} title="回到开头">
-                  <SkipBack size={13} />
-                </button>
-                <button className="play-button" onClick={() => setPlaying(p => !p)} title="播放 / 暂停 (Space)">
-                  {playing ? <Pause size={12} /> : <Play size={12} />}
-                </button>
-                <button
-                  className="icon-button"
-                  onClick={() => {
-                    if (!project) return;
-                    const idx = project.beats.findIndex(b => b.id === selectedBeat?.id);
-                    const next = project.beats[Math.min(project.beats.length - 1, idx + 1)];
-                    if (next) handleSelectBeat(next);
-                  }}
-                  title="下一句"
-                >
-                  <SkipForward size={13} />
-                </button>
-                <span ref={timeDisplayRef} className="time-display">{formatTimecode(currentTime)}</span>
-                <span className="time-total">/ {formatTimecode(project?.meta.totalDuration || 0)}</span>
-                {bottomTab === 'timeline' && (
-                  <>
-                    <div className="top-divider" style={{ height: 15 }} />
-                    <input
-                      type="range"
-                      min="18"
-                      max="130"
-                      value={pxPerSec}
-                      onChange={e => setPxPerSec(Number(e.target.value))}
-                      style={{ width: 84, accentColor: '#e99b80' }}
-                      title="时间轴缩放"
-                    />
-                  </>
-                )}
-              </div>
-            </div>
-
-            {bottomTab === 'timeline' && project ? (
-              <Timeline
-                project={project}
-                characters={catalog?.characters || []}
-                currentTime={currentTime}
-                selectedBeatId={selectedBeat?.id || ''}
-                pxPerSec={pxPerSec}
-                playheadRef={playheadRef}
-                onSeek={t => {
-                  setPlaying(false);
-                  timeRef.current = t;
-                  syncPlayheadDom(t);
-                  setCurrentTime(t);
-                  const { beat } = findBeatAtTime(project, t);
-                  if (beat) setSelectedBeatId(beat.id);
-                }}
-                onScrubStart={() => setPlaying(false)}
-                onScrubMove={t => {
-                  timeRef.current = t;
-                  syncPlayheadDom(t);
-                  const { beat } = findBeatAtTime(project, t);
-                  if (beat) setSelectedBeatId(prev => (prev === beat.id ? prev : beat.id));
-                  scheduleRender(true, 0, true);
-                }}
-                onScrubEnd={t => {
-                  timeRef.current = t;
-                  syncPlayheadDom(t);
-                  setCurrentTime(t);
-                  const { beat } = findBeatAtTime(project, t);
-                  if (beat) setSelectedBeatId(prev => (prev === beat.id ? prev : beat.id));
-                  scheduleRender(true, 0, false);
-                }}
-                onSelectBeat={handleSelectBeat}
-              />
-            ) : (
-              <AssetBrowser
-                catalog={catalog}
-                selectedBeat={selectedBeat}
-                onApplyBodyMotion={motionId => {
-                  if (!selectedBeat) return;
-                  commitProject(p => ({
-                    ...p,
-                    beats: p.beats.map(b =>
-                      b.id === selectedBeat.id
-                        ? {
-                            ...b,
-                            actors: b.actors.map((a, idx) => (idx === 0 && a.kind === '3d' ? { ...a, cue: motionId } : a)),
-                          }
-                        : b
-                    ),
-                  }));
-                  showToast('已应用身体动作');
-                }}
-                onApplyFaceMotion={faceId => {
-                  if (!selectedBeat) return;
-                  commitProject(p => ({
-                    ...p,
-                    beats: p.beats.map(b =>
-                      b.id === selectedBeat.id
-                        ? {
-                            ...b,
-                            actors: b.actors.map((a, idx) => (idx === 0 && a.kind === '3d' ? { ...a, face: faceId } : a)),
-                          }
-                        : b
-                    ),
-                  }));
-                  showToast('已应用面部表情');
-                }}
-                onAddSticker={url => {
-                  if (!selectedBeat) return;
-                  commitProject(p => ({
-                    ...p,
-                    beats: p.beats.map(b =>
-                      b.id === selectedBeat.id
-                        ? { ...b, props: [...(b.props || []), { id: `stk-${Date.now()}`, src: url, x: 0.82, y: 0.30, scale: 0.78, anim: 'pop' }] }
-                        : b
-                    ),
-                  }));
-                  showToast('已添加贴纸');
-                }}
-              />
-            )}
-          </div>
         </main>
 
         <Inspector
           beat={selectedBeat}
+          tab={inspectorTab}
+          onTab={setInspectorTab}
           catalog={catalog}
           media={media}
           ttsBusy={ttsBusy}
-          onChangeBeat={updater => {
-            if (!selectedBeat) return;
-            commitProject(p => ({
-              ...p,
-              beats: p.beats.map(b => (b.id === selectedBeat.id ? updater(b) : b)),
-            }));
-          }}
+          onChangeBeat={changeBeat}
           onSynthesizeLine={handleSynthesizeLine}
           onPreviewAudio={handlePreviewAudio}
           onUploadMedia={handleUploadMedia}
           onCaptureCamera={handleCaptureCamera}
           onResetCamera={handleResetCamera}
-          onOpenAssetBrowser={() => setBottomTab('assets')}
+          onOpenLibrary={setLibraryTab}
         />
       </div>
 
-      {/* GSS 24px Statusbar */}
-      <footer className="statusbar">
-        <span>
-          <span className={`status-dot ${stageStatus.phase !== 'ready' ? 'busy' : ''}`} />
-          {stageStatus.message}
-        </span>
-        <span>{packInfo} · 空格播放/暂停 · Ctrl+S 保存</span>
-        <span>1920×1080 · {project?.meta.fps || 60} FPS</span>
-      </footer>
+      <div className="splitter" onPointerDown={resizeTimeline} title="拖动调整时间轴高度" />
+
+      <section className="timeline-panel">
+        <div className="timeline-bar">
+          <div className="bar-group">
+            <button className="icon-button" onClick={handleUndo} disabled={!history.undo} title="撤销 (Ctrl+Z)"><Undo2 size={16} /></button>
+            <button className="icon-button" onClick={handleRedo} disabled={!history.redo} title="重做 (Ctrl+Shift+Z)"><Redo2 size={16} /></button>
+            <span className="bar-divider" />
+            <button className="icon-button" onClick={handleAddBeat} disabled={!project} title="在当前句后新增一段"><Plus size={16} /></button>
+            <button className="icon-button" onClick={() => selectedBeat && handleDuplicateBeat(selectedBeat.id)} disabled={!selectedBeat} title="复制当前段"><Copy size={15} /></button>
+            <button className="icon-button" onClick={() => selectedBeat && handleDeleteBeat(selectedBeat.id)} disabled={(project?.beats.length || 0) <= 1} title="删除当前段"><Trash2 size={15} /></button>
+          </div>
+
+          <div className="bar-group transport">
+            <button className="icon-button" onClick={() => seekTo(0)} title="回到开头"><SkipBack size={16} /></button>
+            <button className="icon-button" onClick={() => stepBeat(-1)} title="上一句 (↑)"><ChevronLeft size={18} /></button>
+            <button className="play-button" onClick={togglePlay} disabled={!project} title="播放 / 暂停 (空格)">
+              {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" />}
+            </button>
+            <button className="icon-button" onClick={() => stepBeat(1)} title="下一句 (↓)"><ChevronRight size={18} /></button>
+            <span className="timecode"><span ref={timeDisplayRef}>00:00:00</span> / {formatTimecode(project?.meta.totalDuration || 0)}</span>
+          </div>
+
+          <div className="bar-group end">
+            <button className="icon-button" onClick={() => zoomBy(0.8)} title="缩小时间轴"><ZoomOut size={16} /></button>
+            <input type="range" min={MIN_ZOOM} max={MAX_ZOOM} value={pxPerSec} onChange={e => setPxPerSec(Number(e.target.value))} title="时间轴缩放" />
+            <button className="icon-button" onClick={() => zoomBy(1.25)} title="放大时间轴"><ZoomIn size={16} /></button>
+          </div>
+        </div>
+
+        {project && (
+          <Timeline
+            project={project}
+            characters={catalog?.characters || []}
+            selectedBeatId={selectedBeat?.id || ''}
+            pxPerSec={pxPerSec}
+            playheadRef={playheadRef}
+            onPick={handlePick}
+            onPickTransition={handlePickTransition}
+            onScrub={handleScrub}
+          />
+        )}
+      </section>
 
       <SettingsModal
         open={settingsOpen}
@@ -1153,7 +1089,7 @@ export default function App() {
         <>
           <ExportModal
             open={exportOpen}
-            onClose={() => setExportOpen(false)}
+            onClose={() => { setExportOpen(false); renderStill(); }}
             project={project}
             characters={catalog?.characters || []}
             stageBridge={stageBridge}
@@ -1165,9 +1101,7 @@ export default function App() {
             onClose={() => setScriptOpen(false)}
             project={project}
             onApplyProject={next => {
-              setProject(localReflow(next));
-              setSelectedBeatId(next.beats[0]?.id || '');
-              setDirty(false);
+              openProject(localReflow(next));
               showToast('已应用剧本');
             }}
           />

@@ -1,5 +1,5 @@
 import { AssetStore } from './asset-store.js';
-import { resolveLibrarySource } from './library-client.js';
+import { resolveLibrarySource } from './library-client.js?v=20270102-editor-polish';
 import { mergeOutfitManifest } from './outfit-library.js?v=20261123-outfits';
 
 const ROOT = new URL('./', import.meta.url);
