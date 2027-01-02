@@ -37,12 +37,12 @@ interface InspectorProps {
   onTab: (tab: InspectorTab) => void;
   catalog: CatalogData | null;
   media: MediaLibrary | null;
-  ttsBusy: boolean;
-  translating: boolean;
+  job: 'voice' | 'translate' | null;
+  mockVoice: boolean;
   pronunciation: Array<{ from: string; to: string }>;
   // Changes with the same tag that follow closely become one undo step.
   onChangeBeat: (beatId: string, updater: (beat: KwsBeat) => KwsBeat, tag?: string) => void;
-  onSynthesizeLine: (beatId: string) => void;
+  onVoiceLine: (beatId: string) => void;
   onTranslateLine: (beatId: string) => void;
   onPreviewAudio: (url: string) => void;
   onUploadMedia: (group: 'backgrounds' | 'props' | 'bgm' | 'sfx', file: File) => Promise<string | null>;
@@ -196,7 +196,7 @@ const ActorCard: React.FC<ActorCardProps> = ({ actor, index, catalog, onPatch, o
 };
 
 const InspectorBase: React.FC<InspectorProps> = ({
-  beat, tab, onTab, catalog, media, ttsBusy, translating, pronunciation, onChangeBeat, onSynthesizeLine, onTranslateLine, onPreviewAudio,
+  beat, tab, onTab, catalog, media, job, mockVoice, pronunciation, onChangeBeat, onVoiceLine, onTranslateLine, onPreviewAudio,
   onUploadMedia, onCaptureCamera, onResetCamera, onOpenLibrary,
 }) => {
   const characters = catalog?.characters || [];
@@ -291,10 +291,12 @@ const InspectorBase: React.FC<InspectorProps> = ({
             <Section
               title="配音"
               action={
-                <span className="section-actions">
-                  {beat.voice?.audioUrl && <button className="text-button" onClick={() => onPreviewAudio(beat.voice!.audioUrl!)}><Play size={12} /> 试听</button>}
-                  <button className="text-button" disabled={ttsBusy} onClick={() => onSynthesizeLine(beat.id)}><Mic size={12} /> {ttsBusy ? '合成中' : '重录本句'}</button>
-                </span>
+                <button
+                  className="text-button" title="只给选中的这一句配音"
+                  disabled={Boolean(job) || !(beat.ttsText || beat.text).trim()} onClick={() => onVoiceLine(beat.id)}
+                >
+                  <Mic size={12} /> {job === 'voice' ? '配音中…' : `配音${mockVoice ? '（占位）' : ''}`}
+                </button>
               }
             >
               <Field label="日语台词">
@@ -303,8 +305,8 @@ const InspectorBase: React.FC<InspectorProps> = ({
                   onCommit={v => set({ ttsText: v, ttsSourceText: undefined })}
                 />
               </Field>
-              <button className="top-button wide" disabled={translating || !beat.text.trim()} onClick={() => onTranslateLine(beat.id)}>
-                <Languages size={14} /> {translating ? '翻译中…' : beat.ttsText.trim() ? '按角色口吻重新翻译' : '按角色口吻译成日语'}
+              <button className="top-button wide" disabled={Boolean(job) || !beat.text.trim()} onClick={() => onTranslateLine(beat.id)}>
+                <Languages size={14} /> {job === 'translate' ? '翻译中…' : beat.ttsText.trim() ? '按角色口吻重新翻译' : '按角色口吻译成日语'}
               </button>
               {beat.ttsText.trim() && beat.ttsSourceText !== undefined && beat.ttsSourceText !== beat.text && (
                 <p className="hint warn">中文字幕改过了，这句日语还是旧的</p>

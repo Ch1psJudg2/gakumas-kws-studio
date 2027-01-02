@@ -11,26 +11,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
-const V5_SPEAKERS = new Set(['nasr', 'krnh', 'producer', 'narrator']);
-
-/**
- * Return a shallow copy of beats ordered by (engineGroup, speaker, originalIndex)
- * so multi-character batch synthesis switches v4.1 <-> v5 VRAM at most once.
- */
-export function orderBeatsForBatchSynthesis(beats = []) {
-  return [...(Array.isArray(beats) ? beats : [])]
-    .map((beat, index) => ({ beat, index }))
-    .sort((a, b) => {
-      const sa = String(a.beat?.speaker || '');
-      const sb = String(b.beat?.speaker || '');
-      const ga = V5_SPEAKERS.has(sa) ? 1 : 0;
-      const gb = V5_SPEAKERS.has(sb) ? 1 : 0;
-      if (ga !== gb) return ga - gb;
-      if (sa !== sb) return sa.localeCompare(sb);
-      return a.index - b.index;
-    })
-    .map(item => item.beat);
-}
+export { orderBeatsForBatchSynthesis } from '../shared/voice-order.mjs';
 
 export function loadJsonFile(filePath, fallback) {
   try {
@@ -197,6 +178,17 @@ export function generateMockSpeechWav(text, { sampleRate = 24000 } = {}) {
   return { wav: buf, durationSec, sampleRate, channels: 1, lipCurve, mocked: true };
 }
 
+/** Names the cause of a failed request, so that the page can tell the user what to do about it. */
+export function describeTtsFailure(error, baseUrl, timeoutMs) {
+  const fail = (code, status, message) => Object.assign(new Error(message), { code, status });
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+    return fail('tts-timeout', 504, `等了 ${Math.round(timeoutMs / 1000)} 秒，本地 TTS 服务（${baseUrl}）还没有返回声音。`);
+  }
+  // fetch reports every network failure as a TypeError.
+  if (error instanceof TypeError) return fail('tts-offline', 502, `连不上本地 TTS 服务（${baseUrl}）。`);
+  return fail('tts-failed', 502, error?.message || String(error));
+}
+
 export function createTtsService({ configDir, projectsDir }) {
   const defaultCfgPath = path.join(configDir, 'tts.default.json');
   const userCfgPath = path.join(configDir, 'tts.local.json');
@@ -227,7 +219,7 @@ export function createTtsService({ configDir, projectsDir }) {
     const pythonExe = path.join(workspaceRoot, 'Irodori-TTS', '.venv', 'Scripts', 'python.exe');
     const serverScript = path.join(workspaceRoot, 'tools', 'irodori-caption-server.py');
     if (!fs.existsSync(pythonExe) || !fs.existsSync(serverScript)) {
-      return;
+      return 'not-installed';
     }
 
     if (!startingPromise) {
@@ -272,6 +264,7 @@ export function createTtsService({ configDir, projectsDir }) {
       });
     }
     await startingPromise;
+    return 'started';
   }
 
   function getConfig() {
@@ -324,7 +317,7 @@ export function createTtsService({ configDir, projectsDir }) {
     const headers = {};
     if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
 
-    await ensureLocalIrodoriServer(cfg);
+    const start = await ensureLocalIrodoriServer(cfg);
 
     try {
       if (cfg.protocol === 'gradio') {
@@ -358,7 +351,9 @@ export function createTtsService({ configDir, projectsDir }) {
         ok: false,
         mode: 'irodori',
         protocol: cfg.protocol,
-        message: `无法连接 ${baseUrl}：${error?.message || error}。请确认本地 Irodori-TTS 服务已启动，或先切回「占位模式」继续排戏。`,
+        message: start === 'not-installed'
+          ? `服务没有启动：项目文件夹里没有找到 Irodori-TTS，没法自动启动。请用下面的命令手动启动，再点一次这个按钮；也可以先切回「占位模式」继续排戏。`
+          : `${describeTtsFailure(error, baseUrl, 8000).message}${start === 'started' ? '已经试着启动它，可能还在加载模型，请稍等再点一次；日志在 cache/irodori-server.log。' : '请确认服务已经启动、地址没有填错。'}也可以先切回「占位模式」继续排戏。`,
       };
     }
   }
@@ -499,7 +494,7 @@ export function createTtsService({ configDir, projectsDir }) {
           analysis = { durationSec: mock.durationSec, lipCurve: mock.lipCurve };
           mocked = true;
         } else {
-          throw err;
+          throw describeTtsFailure(err, cfg.baseUrl, Number(cfg.timeoutMs) || 60000);
         }
       }
     }

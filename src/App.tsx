@@ -21,7 +21,8 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { TRANSITION_SOUND, transitionSounds } from '../shared/transition.mjs';
-import { api } from './lib/api';
+import { orderBeatsForBatchSynthesis } from '../shared/voice-order.mjs';
+import { ApiError, api } from './lib/api';
 import { composeStudioFrame, findBeatAtTime } from './lib/compositor';
 import { bgmSpans, formatTimecode, localReflow } from './lib/timeline';
 import { UnityStageClient } from './lib/unity-stage-bridge';
@@ -30,6 +31,8 @@ import { BeatList } from './components/BeatList';
 import { flushDrafts } from './components/DraftField';
 import { ExportModal } from './components/ExportModal';
 import { Inspector, type InspectorTab } from './components/Inspector';
+import { JobProgress, type Job } from './components/JobProgress';
+import { NoticeDialog, type Notice } from './components/NoticeDialog';
 import { ScriptImportModal } from './components/ScriptImportModal';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { Timeline } from './components/Timeline';
@@ -56,6 +59,10 @@ const UNDO_STEPS = 60;
 // Edits with the same tag within this time are one undo step.
 const SAME_EDIT_MS = 900;
 
+// Lines per translation request: small enough for the progress bar to move.
+const TRANSLATE_STEP = 10;
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const insertAt = <T,>(list: T[], index: number, item: T) => [...list.slice(0, index), item, ...list.slice(index)];
 
 function buildPreloadPlan(project: KwsProject, activeBeatId: string) {
@@ -112,7 +119,8 @@ export default function App() {
 
   const [history, setHistory] = useState({ undo: 0, redo: 0 });
   const [dirty, setDirty] = useState(false);
-  const [ttsBusy, setTtsBusy] = useState(false);
+  const [job, setJob] = useState<Job | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [toast, setToast] = useState('');
 
   const [stageStatus, setStageStatus] = useState({ phase: 'init', message: '正在初始化 3D 渲染内核...' });
@@ -121,11 +129,11 @@ export default function App() {
   const [renderTick, setRenderTick] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('tts');
-  const [translating, setTranslating] = useState(false);
   const [pronunciation, setPronunciation] = useState<Array<{ from: string; to: string }>>([]);
   const [exportOpen, setExportOpen] = useState(false);
   const [scriptOpen, setScriptOpen] = useState(false);
 
+  const jobAbortRef = useRef<AbortController | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const unityClientRef = useRef<UnityStageClient | null>(null);
   const unityActiveRef = useRef(false);
@@ -196,6 +204,16 @@ export default function App() {
     setToast(msg);
     window.setTimeout(() => setToast(prev => (prev === msg ? '' : prev)), 2800);
   }, []);
+
+  const openSettings = useCallback((tab: SettingsTab) => {
+    setNotice(null);
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
+  const closeNotice = useCallback(() => setNotice(null), []);
+
+  const speakerName = useCallback((beat: KwsBeat) => beat.speakerDisplayName
+    || catalog?.characters.find(c => c.id === beat.speaker)?.name || beat.speaker, [catalog]);
 
   const refreshLists = useCallback(async () => {
     const [cat, med, plist, tts, health] = await Promise.all([
@@ -715,7 +733,7 @@ export default function App() {
         }
         return;
       }
-      if (isTyping || settingsOpen || exportOpen || scriptOpen) return;
+      if (isTyping || settingsOpen || exportOpen || scriptOpen || notice) return;
       if (e.code === 'Space') {
         e.preventDefault();
         if (!e.repeat) togglePlay();
@@ -731,7 +749,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [exportOpen, handleRedo, handleSave, handleUndo, scriptOpen, seekTo, settingsOpen, stepBeat, togglePlay]);
+  }, [exportOpen, handleRedo, handleSave, handleUndo, notice, scriptOpen, seekTo, settingsOpen, stepBeat, togglePlay]);
 
   const selectedBeat = useMemo(
     () => project?.beats.find(b => b.id === selectedBeatId) || project?.beats[0] || null,
@@ -797,43 +815,133 @@ export default function App() {
     seekToBeat(beatId);
   }, [commitProject, seekToBeat]);
 
-  const handleSynthesizeLine = useCallback(async (beatId: string) => {
+  // One job at a time. `run` reports progress and ends early once the signal is aborted.
+  const startJob = useCallback(async (
+    kind: Job['kind'],
+    total: number,
+    run: (report: (patch: Partial<Job>) => void, signal: AbortSignal) => Promise<void>,
+  ) => {
+    if (jobAbortRef.current) return;
+    const abort = new AbortController();
+    jobAbortRef.current = abort;
+    setJob({ kind, total, done: 0, step: 1, detail: '', startedAt: Date.now() });
+    try {
+      await run(patch => setJob(prev => prev && { ...prev, ...patch }), abort.signal);
+    } finally {
+      jobAbortRef.current = null;
+      setJob(null);
+    }
+  }, []);
+
+  // Voices the given lines, or the whole script. Only a single line is made anew when it already has this voice.
+  const handleVoice = useCallback(async (beatId = '') => {
     flushDrafts();
     const proj = projectRef.current;
-    const beat = proj?.beats.find(b => b.id === beatId);
-    if (!proj || !beat) return;
-    setTtsBusy(true);
-    try {
-      const res = await api.synthesizeLine({
-        projectId: proj.id,
-        beatId: beat.id,
-        speaker: beat.speaker,
-        displayText: beat.text,
-        ttsText: beat.ttsText,
-        caption: beat.irodoriCaption,
-        force: true,
-      });
-      changeBeat(beat.id, b => ({
-        ...b,
-        voice: {
-          status: res.mocked ? 'mock' : 'ready',
-          audioRelPath: res.audioRelPath,
-          audioUrl: res.audioUrl,
-          durationSec: res.durationSec,
-          lipCurve: res.lipCurve,
-          fingerprint: res.fingerprint,
-          mocked: res.mocked,
-          spokenText: res.spokenText,
-          voiceId: res.voiceId,
-        },
-      }));
-      showToast(res.mocked ? `占位配音时长 ${res.durationSec}s` : `Irodori 配音成功 (${res.durationSec}s)`);
-    } catch (e) {
-      showToast(`配音失败：${e}`);
-    } finally {
-      setTtsBusy(false);
+    if (!proj) return;
+    const speechOf = (b: KwsBeat) => (b.ttsText || b.text).trim();
+    const wanted = orderBeatsForBatchSynthesis(proj.beats.filter(b => speechOf(b) && (beatId
+      ? b.id === beatId
+      : b.speaker !== 'narrator' || b.ttsText)));
+    if (!wanted.length) {
+      showToast('还没有可以配音的台词');
+      return;
     }
-  }, [changeBeat, showToast]);
+    await startJob('voice', wanted.length, async (report, signal) => {
+      const voices = new Map<string, { of: KwsBeat; voice: KwsBeat['voice'] }>();
+      const failed: string[] = [];
+      let stoppedBy: unknown = null;
+      for (const [index, beat] of wanted.entries()) {
+        if (signal.aborted || projectRef.current?.id !== proj.id) break;
+        const number = proj.beats.indexOf(beat) + 1;
+        report({ done: index, detail: `第 ${number} 句 · ${speakerName(beat)}` });
+        try {
+          const res = await api.synthesizeLine({
+            projectId: proj.id,
+            beatId: beat.id,
+            speaker: beat.speaker,
+            displayText: beat.text,
+            ttsText: beat.ttsText,
+            caption: beat.irodoriCaption,
+            force: Boolean(beatId),
+          }, signal);
+          // A new take has the same file name, so the address must change for the browser to load it.
+          const known = beat.voice?.audioUrl || '';
+          const audioUrl = !res.cached ? `${res.audioUrl}?take=${Date.now()}` : known.startsWith(res.audioUrl) ? known : res.audioUrl;
+          voices.set(beat.id, {
+            of: beat,
+            voice: {
+              status: res.mocked ? 'mock' : 'ready',
+              audioRelPath: res.audioRelPath,
+              audioUrl,
+              durationSec: res.durationSec,
+              lipCurve: res.lipCurve,
+              fingerprint: res.fingerprint,
+              mocked: res.mocked,
+              spokenText: res.spokenText,
+              voiceId: res.voiceId,
+            },
+          });
+        } catch (e) {
+          if (signal.aborted) break;
+          const code = e instanceof ApiError ? e.code : '';
+          // The next line would fail the same way, after the same wait.
+          if (code !== 'tts-failed') {
+            stoppedBy = e;
+            break;
+          }
+          failed.push(`第 ${number} 句（${speakerName(beat)}）：${errorText(e)}`);
+        }
+      }
+
+      if (projectRef.current?.id !== proj.id) {
+        showToast('切换了工程，配音已停止');
+        return;
+      }
+      if (voices.size) {
+        commitProject(p => ({
+          ...p,
+          beats: p.beats.map(b => {
+            const made = voices.get(b.id);
+            // The line may have been rewritten while its voice was being made.
+            return made && speechOf(b) === speechOf(made.of) && b.speaker === made.of.speaker ? { ...b, voice: made.voice } : b;
+          }),
+        }));
+        if (!beatId) await handleSave();
+      }
+
+      const made = [...voices.values()];
+      const mocked = made.filter(v => v.voice?.mocked).length;
+      if (stoppedBy || failed.length) {
+        const code = stoppedBy instanceof ApiError ? stoppedBy.code : '';
+        const kept = made.length ? `\n\n已完成的 ${made.length} 句已经保留，再点一次会接着配剩下的。` : '';
+        if (code === 'tts-offline' || code === 'tts-timeout') {
+          setNotice({
+            title: code === 'tts-offline' ? '本地 TTS 服务没有启动' : '本地 TTS 服务超时了',
+            message: errorText(stoppedBy)
+              + (code === 'tts-offline' ? '\n请到设置里启动服务，再回来配音。' : '\n第一次配音要加载模型，会比较慢，可以稍等再试。还是不行的话，请到设置里检查服务。')
+              + kept,
+            settings: { tab: 'tts', label: code === 'tts-offline' ? '去设置启动' : '去设置检查' },
+          });
+        } else if (stoppedBy) {
+          setNotice({ title: '配音失败', message: errorText(stoppedBy) + kept });
+        } else {
+          setNotice({
+            title: `${failed.length} 句配音失败`,
+            message: `${failed.slice(0, 6).join('\n')}${failed.length > 6 ? `\n……另有 ${failed.length - 6} 句` : ''}\n\n请检查设置里的服务和角色 Voice ID。`,
+            settings: { tab: 'tts', label: '去设置检查' },
+          });
+        }
+      } else if (signal.aborted) {
+        showToast(made.length ? `已停止，完成的 ${made.length} 句已保留` : '已停止配音');
+      } else if (mocked) {
+        showToast(ttsConfig?.mode === 'irodori'
+          ? `${mocked} 句没连上 TTS 服务，先用了没有声音的占位`
+          : `占位配音完成 ${made.length} 句，没有声音；要出声请在设置里切换配音模式`);
+      } else {
+        showToast(`配音完成：${made.length} 句`);
+      }
+    });
+  }, [commitProject, handleSave, showToast, speakerName, startJob, ttsConfig?.mode]);
 
   // Translates one line, or every line whose Japanese is missing or out of date.
   const handleTranslate = useCallback(async (beatId = '') => {
@@ -847,55 +955,64 @@ export default function App() {
       showToast('每句都已有日语台词；要重译某一句，请在右侧“对白”里操作');
       return;
     }
-    setTranslating(true);
-    try {
-      if (!(await api.getTranslateConfig()).config.ready) {
-        setSettingsTab('translate');
-        setSettingsOpen(true);
-        showToast('请先设置翻译服务');
+    await startJob('translate', wanted.length, async (report, signal) => {
+      const done = new Map<string, { text: string; ja: string; notes: string[] }>();
+      let asked = 0;
+      let failure = '';
+      try {
+        if (!(await api.getTranslateConfig()).config.ready) {
+          openSettings('translate');
+          showToast('请先设置翻译服务');
+          return;
+        }
+        while (asked < wanted.length && !signal.aborted && projectRef.current?.id === proj.id) {
+          const part = wanted.slice(asked, asked + TRANSLATE_STEP);
+          const first = proj.beats.indexOf(part[0]) + 1;
+          const last = proj.beats.indexOf(part[part.length - 1]) + 1;
+          report({ done: asked, step: part.length, detail: first === last ? `第 ${first} 句 · ${speakerName(part[0])}` : `第 ${first}–${last} 句` });
+          const res = await api.translate({
+            beats: proj.beats.map(b => ({ ...b, ttsText: done.get(b.id)?.ja ?? b.ttsText })),
+            beatIds: part.map(b => b.id),
+          }, signal);
+          for (const line of res.results) done.set(line.beatId, line);
+          asked += part.length;
+        }
+      } catch (e) {
+        if (!signal.aborted) failure = errorText(e);
+      }
+
+      if (projectRef.current?.id !== proj.id) {
+        showToast('切换了工程，翻译已停止');
         return;
       }
-      const { results, missing, error } = await api.translate({ beats: proj.beats, beatIds: wanted.map(b => b.id) });
-      if (projectRef.current?.id !== proj.id) return;
-      const done = new Map(results.map(r => [r.beatId, r]));
-      const before = new Map(wanted.map(b => [b.id, b.ttsText]));
-      commitProject(p => ({
-        ...p,
-        beats: p.beats.map(b => {
-          const line = done.get(b.id);
-          // Japanese typed in the meantime wins.
-          return line && b.ttsText === before.get(b.id) ? { ...b, ttsText: line.ja, ttsSourceText: line.text } : b;
-        }),
-      }));
-      const odd = results.filter(r => r.notes.length);
-      const notes = [
-        missing ? `${missing} 句没有译出${error ? `（${error}）` : ''}` : '',
-        odd.length ? (beatId ? `请检查：${odd[0].notes.join('；')}` : `请检查第 ${odd.map(r => proj.beats.findIndex(b => b.id === r.beatId) + 1).join('、')} 句的口吻`) : '',
-      ].filter(Boolean);
-      showToast([beatId ? '已译成日语' : `已翻译 ${results.length} 句`, ...notes].join('，'));
-    } catch (e) {
-      showToast(`翻译失败：${e instanceof Error ? e.message : e}`);
-    } finally {
-      setTranslating(false);
-    }
-  }, [commitProject, showToast]);
-
-  const handleBatchTts = async () => {
-    flushDrafts();
-    const proj = projectRef.current;
-    if (!proj) return;
-    setTtsBusy(true);
-    try {
-      const res = await api.batchSynthesize({ projectId: proj.id, project: proj });
-      setProject(res.project);
-      setDirty(false);
-      showToast(`批量配音完成：${res.results.filter(r => r.ok).length} 句已对齐时间轴`);
-    } catch (e) {
-      showToast(`批量配音失败：${e}`);
-    } finally {
-      setTtsBusy(false);
-    }
-  };
+      if (done.size) {
+        const before = new Map(wanted.map(b => [b.id, b.ttsText]));
+        commitProject(p => ({
+          ...p,
+          beats: p.beats.map(b => {
+            const line = done.get(b.id);
+            // Japanese typed in the meantime wins.
+            return line && b.ttsText === before.get(b.id) ? { ...b, ttsText: line.ja, ttsSourceText: line.text } : b;
+          }),
+        }));
+      }
+      if (failure) {
+        setNotice({
+          title: '翻译失败',
+          message: failure + (done.size ? `\n\n已译好的 ${done.size} 句已经保留，再点一次会接着翻译剩下的。` : ''),
+          settings: { tab: 'translate', label: '去设置检查' },
+        });
+        return;
+      }
+      const missing = asked - done.size;
+      const odd = [...done].filter(([, line]) => line.notes.length);
+      showToast([
+        signal.aborted ? `已停止，译好的 ${done.size} 句已保留` : beatId ? '已译成日语' : `已翻译 ${done.size} 句`,
+        missing > 0 ? `${missing} 句没有译出` : '',
+        odd.length ? (beatId ? `请检查：${odd[0][1].notes.join('；')}` : `请检查第 ${odd.map(([id]) => proj.beats.findIndex(b => b.id === id) + 1).join('、')} 句的口吻`) : '',
+      ].filter(Boolean).join('，'));
+    });
+  }, [commitProject, openSettings, showToast, speakerName, startJob]);
 
   const handleNewProject = async () => {
     const title = window.prompt('输入新怪文书工程名称：', '新的初星怪文书');
@@ -1003,13 +1120,13 @@ export default function App() {
         <span className="save-state">{dirty ? '未保存' : '已保存'}</span>
 
         <div className="top-actions">
-          <button className="top-button" onClick={() => void handleTranslate()} disabled={translating || !project} title="把还没有日语台词的句子按角色口吻译成日语">
-            <Languages size={14} /> {translating ? '翻译中…' : '全部翻译'}
+          <button className="top-button" onClick={() => void handleTranslate()} disabled={Boolean(job) || !project} title="把还没有日语台词的句子按角色口吻译成日语">
+            <Languages size={14} /> {job?.kind === 'translate' ? '翻译中…' : '全部翻译'}
           </button>
-          <button className="top-button" onClick={handleBatchTts} disabled={ttsBusy || !project}>
-            <Mic size={14} /> {ttsBusy ? '配音中…' : `全部配音${ttsConfig?.mode === 'irodori' ? '' : '（占位）'}`}
+          <button className="top-button" onClick={() => void handleVoice()} disabled={Boolean(job) || !project}>
+            <Mic size={14} /> {job?.kind === 'voice' ? '配音中…' : `全部配音${ttsConfig?.mode === 'irodori' ? '' : '（占位）'}`}
           </button>
-          <button className="icon-button" onClick={() => { setSettingsTab('tts'); setSettingsOpen(true); }} title="设置"><Settings size={16} /></button>
+          <button className="icon-button" onClick={() => openSettings('tts')} title="设置"><Settings size={16} /></button>
           <button className="top-button primary" onClick={() => { flushDrafts(); pause(); setExportOpen(true); }} disabled={!project}>
             <Film size={14} /> 导出
           </button>
@@ -1080,12 +1197,12 @@ export default function App() {
           onTab={setInspectorTab}
           catalog={catalog}
           media={media}
-          ttsBusy={ttsBusy}
-          translating={translating}
+          job={job?.kind || null}
+          mockVoice={ttsConfig?.mode !== 'irodori'}
           pronunciation={pronunciation}
           onTranslateLine={handleTranslate}
           onChangeBeat={changeBeat}
-          onSynthesizeLine={handleSynthesizeLine}
+          onVoiceLine={handleVoice}
           onPreviewAudio={handlePreviewAudio}
           onUploadMedia={handleUploadMedia}
           onCaptureCamera={handleCaptureCamera}
@@ -1168,7 +1285,11 @@ export default function App() {
         </>
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      {notice && <NoticeDialog notice={notice} onClose={closeNotice} onOpenSettings={openSettings} />}
+      <div className="floats">
+        {job && <JobProgress job={job} onStop={() => jobAbortRef.current?.abort()} />}
+        {toast && <div className="toast">{toast}</div>}
+      </div>
     </div>
   );
 }

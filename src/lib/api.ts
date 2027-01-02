@@ -1,5 +1,11 @@
 import type { CatalogData, KwsProject, MediaLibrary, ProjectSummary, TranslateConfig, TtsConfig } from '../types/project';
 
+export class ApiError extends Error {
+  constructor(message: string, readonly code = '') {
+    super(message);
+  }
+}
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -7,10 +13,14 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
       'Content-Type': 'application/json',
       ...(init?.headers || {}),
     },
+  }).catch(error => {
+    if (init?.signal?.aborted) throw error;
+    throw new ApiError('工坊的后台服务没有响应，可能已经关掉了。请重新启动工坊，再刷新页面。', 'studio-offline');
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string })?.error || `HTTP ${res.status}`);
+    const { error, code } = data as { error?: string; code?: string };
+    throw new ApiError(error || `HTTP ${res.status}`, code);
   }
   return data as T;
 }
@@ -94,7 +104,7 @@ export const api = {
     ttsText: string;
     caption: string;
     force?: boolean;
-  }) =>
+  }, signal?: AbortSignal) =>
     jsonFetch<{
       audioRelPath: string;
       audioUrl: string;
@@ -105,12 +115,7 @@ export const api = {
       spokenText: string;
       voiceId: string;
       cached: boolean;
-    }>('/api/tts/synthesize', { method: 'POST', body: JSON.stringify(payload) }),
-  batchSynthesize: (payload: { projectId: string; project?: KwsProject; beatIds?: string[]; force?: boolean }) =>
-    jsonFetch<{
-      project: KwsProject;
-      results: Array<{ beatId: string; ok: boolean; durationSec?: number; mocked?: boolean; error?: string }>;
-    }>('/api/tts/batch', { method: 'POST', body: JSON.stringify(payload) }),
+    }>('/api/tts/synthesize', { method: 'POST', body: JSON.stringify(payload), signal }),
 
   getPronunciation: () => jsonFetch<{ rules: Array<{ from: string; to: string }> }>('/api/tts/pronunciation'),
 
@@ -121,9 +126,10 @@ export const api = {
     jsonFetch<{ models: string[] }>('/api/translate/models', { method: 'POST', body: JSON.stringify(patch) }),
   testTranslate: (patch: TranslatePatch) =>
     jsonFetch<{ zh: string; ja: string; spoken: string; notes: string[] }>('/api/translate/test', { method: 'POST', body: JSON.stringify(patch) }),
-  translate: (payload: { beats: KwsProject['beats']; beatIds: string[] }) =>
+  translate: (payload: { beats: KwsProject['beats']; beatIds: string[] }, signal?: AbortSignal) =>
     jsonFetch<{ results: Array<{ beatId: string; text: string; ja: string; notes: string[] }>; missing: number; error: string }>('/api/translate', {
       method: 'POST',
+      signal,
       body: JSON.stringify({
         beatIds: payload.beatIds,
         beats: payload.beats.map(({ id, speaker, text, ttsText, actors }) => ({ id, speaker, text, ttsText, actors: actors.map(a => ({ id: a.id })) })),

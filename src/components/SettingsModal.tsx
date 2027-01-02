@@ -196,10 +196,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, initialTab =
 
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
                 <button className="top-button" onClick={handleTestTts} disabled={testing}>
-                  <RefreshCw size={12} /> {testing ? '检测中...' : '检测连接'}
+                  <RefreshCw size={12} /> {testing ? '正在启动，最多等半分钟…' : config.mode === 'irodori' ? '启动并检测服务' : '检测连接'}
                 </button>
                 {testResult && (
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: testResult.ok ? '#8fd1ac' : '#f5a08e' }}>
+                  <span style={{ display: 'flex', flex: 1, alignItems: 'center', gap: 5, fontSize: 11.5, color: testResult.ok ? '#8fd1ac' : '#f5a08e' }}>
                     {testResult.ok ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
                     {testResult.message}
                   </span>

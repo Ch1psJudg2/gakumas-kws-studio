@@ -478,16 +478,41 @@ input[type='range']:hover::-webkit-slider-thumb { background: var(--accent); }
 .modal-tab { padding: 9px 10px; color: var(--muted); border-bottom: 2px solid transparent; }
 .modal-tab:hover { color: var(--text); }
 .modal-tab.active { color: var(--text); font-weight: 650; border-bottom-color: var(--accent); }
-.progress-bar { height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; }
+.modal.notice { width: min(440px, 94vw); }
+.notice .modal-head span { display: flex; align-items: center; gap: 7px; }
+.notice .modal-head svg { color: #f5a08e; }
+.notice .modal-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.progress-bar { position: relative; height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; }
+.progress-now { position: absolute; inset: 0 auto 0 0; background: var(--accent); animation: progress-now 1.2s ease-in-out infinite alternate; }
+@keyframes progress-now { from { opacity: 0.12; } to { opacity: 0.5; } }
 .progress-fill { height: 100%; background: var(--accent); transition: width 0.15s; }
 
-.toast {
+.floats {
   position: fixed;
   z-index: 200;
   top: 56px;
   left: 50%;
   transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
   max-width: 80vw;
+  pointer-events: none;
+}
+.job {
+  width: min(440px, 80vw);
+  padding: 10px 14px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+}
+.job-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; white-space: nowrap; }
+.job-row span { color: var(--soft); font-variant-numeric: tabular-nums; }
+.job-row .job-detail { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.toast {
   padding: 9px 16px;
   border-radius: 8px;
   background: #f4f4f5;

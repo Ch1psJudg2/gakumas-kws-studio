@@ -461,7 +461,7 @@ const server = http.createServer(async (req, res) => {
     const status = err?.status || 500;
     console.error('[KWS Server Error]', err);
     if (!res.headersSent) {
-      sendJson(res, status, { error: err?.message || 'Internal Server Error' });
+      sendJson(res, status, { error: err?.message || 'Internal Server Error', code: err?.code });
     }
   }
 });
