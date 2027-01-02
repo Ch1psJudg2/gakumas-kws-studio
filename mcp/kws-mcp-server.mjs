@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { compileScriptToProject, createProjectStore, reflowProject, validateProject } from '../server/project-store.mjs';
+import { compileScriptToProject, createProjectStore, reflowProject, validateProject, patchBeat } from '../server/project-store.mjs';
 import { createTtsService, orderBeatsForBatchSynthesis } from '../server/tts-service.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -107,7 +107,7 @@ const TOOLS = [
   },
   {
     name: 'kws_synthesize_tts',
-    description: '直接调用本地部署的 Irodori-TTS（支持逐句日语语气描述 irodoriCaption 与 180 条专名发音替换词典；若尚未安装可传 mode="mock" 生成占位时长与口型），写入 WAV 并自动提取口型曲线与重排全剧时间轴。',
+    description: '直接调用本地部署的 Irodori-TTS（支持逐句日语语气描述 irodoriCaption 与 189 条专名发音替换词典；若尚未安装可传 mode="mock" 生成占位时长与口型），写入 WAV 并自动提取口型曲线与重排全剧时间轴。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -237,7 +237,7 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
       } else {
         const idx = proj.beats.findIndex(b => b.id === beatId);
         if (idx < 0) throw new Error(`找不到 beatId: ${beatId}`);
-        proj.beats[idx] = { ...proj.beats[idx], ...(args.patch || {}), id: beatId };
+        proj.beats[idx] = patchBeat(proj.beats[idx], args.patch || {});
       }
       const saved = await store.saveProject(proj.id, reflowProject(proj));
       return reply({ ok: true, beatCount: saved.beats.length, totalDuration: saved.meta.totalDuration });

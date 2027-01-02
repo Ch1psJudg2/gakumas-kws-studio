@@ -13,7 +13,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compileScriptToProject, createProjectStore, reflowProject, validateProject } from '../server/project-store.mjs';
+import { compileScriptToProject, createProjectStore, reflowProject, validateProject, patchBeat } from '../server/project-store.mjs';
 import { createTtsService, orderBeatsForBatchSynthesis } from '../server/tts-service.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -159,7 +159,7 @@ async function main() {
     const proj = await store.getProject(projId);
     const idx = proj.beats.findIndex(b => b.id === beatId);
     if (idx < 0) throw new Error(`找不到 Beat ID: ${beatId}`);
-    proj.beats[idx] = { ...proj.beats[idx], ...patch, id: beatId };
+    proj.beats[idx] = patchBeat(proj.beats[idx], patch);
     const saved = await store.saveProject(projId, reflowProject(proj));
     return out({ ok: true, beat: saved.beats[idx], totalDuration: saved.meta.totalDuration });
   }

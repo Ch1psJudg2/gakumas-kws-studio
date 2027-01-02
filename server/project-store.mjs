@@ -7,6 +7,13 @@ import path from 'node:path';
 
 export const DEFAULT_PAUSE_AFTER_SEC = 0.35;
 
+/** Applies a partial change to a beat. Japanese written here is no longer a translation that may be redone. */
+export function patchBeat(beat, patch = {}) {
+  const next = { ...beat, ...patch, id: beat.id };
+  if ('ttsText' in patch && !('ttsSourceText' in patch)) delete next.ttsSourceText;
+  return next;
+}
+
 export function estimateDurationFromText(text) {
   const clean = String(text || '').replace(/\s+/g, '');
   const len = Math.max(2, clean.length);
@@ -425,7 +432,7 @@ export function createStarterDemoProject() {
         id: 'b003',
         speaker: 'shro',
         text: '……其实昨天，制作人偷偷塞给了我一个「只属于我」的小礼物呢。',
-        ttsText: '……実は昨日、プロデューサーがわたしだけの秘密のプレゼントをくれたんだ。',
+        ttsText: '……実は昨日、プロデューサーが私だけの秘密のプレゼントをくれたんだ。',
         irodoriCaption: '静かでマイペースに、でも少し嬉しそうに微笑む声。',
         layout: 'split',
         shot: 'bust',
@@ -447,7 +454,7 @@ export function createStarterDemoProject() {
         id: 'b004',
         speaker: 'ttmr',
         text: '哈！？等等筱泽，他跟我说的，明明也是「千万别告诉其他人」啊！？',
-        ttsText: 'はぁ！？ちょっと待って篠澤、プロデューサーがあたしに言ったのも「他の人には内緒」だったんだけど！？',
+        ttsText: 'はぁ！？ちょっと待って篠澤さん、プロデューサーが私に言ったのも「他の人には内緒」だったんだけど！？',
         irodoriCaption: '驚いて声を上げ、少しムッとしてツッコむ。',
         layout: 'split',
         shot: 'bust',

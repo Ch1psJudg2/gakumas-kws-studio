@@ -74,6 +74,9 @@ export interface KwsBeat {
   speakerDisplayName?: string;
   text: string;
   ttsText: string;
+  // The subtitle that ttsText was translated from. Absent when the Japanese was
+  // written or changed by hand, which a batch translation must not overwrite.
+  ttsSourceText?: string;
   irodoriCaption: string;
   layout: LayoutKind;
   shot: ShotKind;
@@ -156,6 +159,14 @@ export interface TtsConfig {
   dmmGameDir: string;
   ffmpegPath: string;
   exportEncoder: 'auto' | 'nvenc' | 'libx264';
+}
+
+export interface TranslateConfig {
+  baseUrl: string;
+  model: string;
+  notes: string;
+  hasKey: boolean;
+  ready: boolean;
 }
 
 export interface MotionEntry {

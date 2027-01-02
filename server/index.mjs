@@ -12,6 +12,7 @@ import { createDmmScanner } from './dmm-scanner.mjs';
 import { createExportService } from './export-service.mjs';
 import { compileScriptToProject, createProjectStore, reflowProject, validateProject } from './project-store.mjs';
 import { createR2CacheMirror } from './r2-cache.mjs';
+import { createTranslateService } from './translate-service.mjs';
 import { createTtsService, orderBeatsForBatchSynthesis } from './tts-service.mjs';
 import { createUnityHostService } from './unity-host-service.mjs';
 
@@ -60,6 +61,11 @@ const MIME = {
 };
 
 const ttsService = createTtsService({ configDir: dirs.configDir, projectsDir: dirs.projectsDir });
+const translateService = createTranslateService({
+  configDir: dirs.configDir,
+  getCharacters: () => ttsService.getCharacters(),
+  getPronunciation: () => ttsService.getPronunciation(),
+});
 const r2Cache = createR2CacheMirror({
   engineDir: dirs.engineDir,
   cacheDir: dirs.cacheDir,
@@ -335,6 +341,23 @@ const server = http.createServer(async (req, res) => {
 
       const saved = await projectStore.saveProject(projectId, reflowProject(project));
       return sendJson(res, 200, { project: saved, results });
+    }
+
+    // 5b. Chinese -> Japanese lines
+    if (p === '/api/translate/config' && req.method === 'GET') {
+      return sendJson(res, 200, { config: translateService.getConfig() });
+    }
+    if (p === '/api/translate/config' && req.method === 'PUT') {
+      return sendJson(res, 200, { config: await translateService.saveConfig(await readJson(req)) });
+    }
+    if (p === '/api/translate/models' && req.method === 'POST') {
+      return sendJson(res, 200, { models: await translateService.listModels(await readJson(req)) });
+    }
+    if (p === '/api/translate/test' && req.method === 'POST') {
+      return sendJson(res, 200, await translateService.test(await readJson(req)));
+    }
+    if (p === '/api/translate' && req.method === 'POST') {
+      return sendJson(res, 200, await translateService.translate(await readJson(req)));
     }
 
     // 6. Media Library (List + Upload)

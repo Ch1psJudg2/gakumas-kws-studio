@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Copy,
   Film,
+  Languages,
   Mic,
   Pause,
   Play,
@@ -30,7 +31,7 @@ import { flushDrafts } from './components/DraftField';
 import { ExportModal } from './components/ExportModal';
 import { Inspector, type InspectorTab } from './components/Inspector';
 import { ScriptImportModal } from './components/ScriptImportModal';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { Timeline } from './components/Timeline';
 import type {
   CatalogData,
@@ -119,6 +120,9 @@ export default function App() {
   const [stageBridge, setStageBridge] = useState<StageBridgeAPI | null>(null);
   const [renderTick, setRenderTick] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('tts');
+  const [translating, setTranslating] = useState(false);
+  const [pronunciation, setPronunciation] = useState<Array<{ from: string; to: string }>>([]);
   const [exportOpen, setExportOpen] = useState(false);
   const [scriptOpen, setScriptOpen] = useState(false);
 
@@ -514,6 +518,10 @@ export default function App() {
   }, [openProject]);
 
   useEffect(() => {
+    api.getPronunciation().then(res => setPronunciation(res.rules || [])).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     refreshLists().then(list => {
       if (list.length > 0) return loadProjectById(list[0].id);
     }).catch(e => showToast(`初始化失败：${e}`));
@@ -827,6 +835,51 @@ export default function App() {
     }
   }, [changeBeat, showToast]);
 
+  // Translates one line, or every line whose Japanese is missing or out of date.
+  const handleTranslate = useCallback(async (beatId = '') => {
+    flushDrafts();
+    const proj = projectRef.current;
+    if (!proj) return;
+    const wanted = proj.beats.filter(b => b.text.trim() && (beatId
+      ? b.id === beatId
+      : b.speaker !== 'narrator' && (!b.ttsText.trim() || (b.ttsSourceText !== undefined && b.ttsSourceText !== b.text))));
+    if (!wanted.length) {
+      showToast('每句都已有日语台词；要重译某一句，请在右侧“对白”里操作');
+      return;
+    }
+    setTranslating(true);
+    try {
+      if (!(await api.getTranslateConfig()).config.ready) {
+        setSettingsTab('translate');
+        setSettingsOpen(true);
+        showToast('请先设置翻译服务');
+        return;
+      }
+      const { results, missing, error } = await api.translate({ beats: proj.beats, beatIds: wanted.map(b => b.id) });
+      if (projectRef.current?.id !== proj.id) return;
+      const done = new Map(results.map(r => [r.beatId, r]));
+      const before = new Map(wanted.map(b => [b.id, b.ttsText]));
+      commitProject(p => ({
+        ...p,
+        beats: p.beats.map(b => {
+          const line = done.get(b.id);
+          // Japanese typed in the meantime wins.
+          return line && b.ttsText === before.get(b.id) ? { ...b, ttsText: line.ja, ttsSourceText: line.text } : b;
+        }),
+      }));
+      const odd = results.filter(r => r.notes.length);
+      const notes = [
+        missing ? `${missing} 句没有译出${error ? `（${error}）` : ''}` : '',
+        odd.length ? (beatId ? `请检查：${odd[0].notes.join('；')}` : `请检查第 ${odd.map(r => proj.beats.findIndex(b => b.id === r.beatId) + 1).join('、')} 句的口吻`) : '',
+      ].filter(Boolean);
+      showToast([beatId ? '已译成日语' : `已翻译 ${results.length} 句`, ...notes].join('，'));
+    } catch (e) {
+      showToast(`翻译失败：${e instanceof Error ? e.message : e}`);
+    } finally {
+      setTranslating(false);
+    }
+  }, [commitProject, showToast]);
+
   const handleBatchTts = async () => {
     flushDrafts();
     const proj = projectRef.current;
@@ -950,10 +1003,13 @@ export default function App() {
         <span className="save-state">{dirty ? '未保存' : '已保存'}</span>
 
         <div className="top-actions">
+          <button className="top-button" onClick={() => void handleTranslate()} disabled={translating || !project} title="把还没有日语台词的句子按角色口吻译成日语">
+            <Languages size={14} /> {translating ? '翻译中…' : '全部翻译'}
+          </button>
           <button className="top-button" onClick={handleBatchTts} disabled={ttsBusy || !project}>
             <Mic size={14} /> {ttsBusy ? '配音中…' : `全部配音${ttsConfig?.mode === 'irodori' ? '' : '（占位）'}`}
           </button>
-          <button className="icon-button" onClick={() => setSettingsOpen(true)} title="设置"><Settings size={16} /></button>
+          <button className="icon-button" onClick={() => { setSettingsTab('tts'); setSettingsOpen(true); }} title="设置"><Settings size={16} /></button>
           <button className="top-button primary" onClick={() => { flushDrafts(); pause(); setExportOpen(true); }} disabled={!project}>
             <Film size={14} /> 导出
           </button>
@@ -1025,6 +1081,9 @@ export default function App() {
           catalog={catalog}
           media={media}
           ttsBusy={ttsBusy}
+          translating={translating}
+          pronunciation={pronunciation}
+          onTranslateLine={handleTranslate}
           onChangeBeat={changeBeat}
           onSynthesizeLine={handleSynthesizeLine}
           onPreviewAudio={handlePreviewAudio}
@@ -1081,6 +1140,7 @@ export default function App() {
 
       <SettingsModal
         open={settingsOpen}
+        initialTab={settingsTab}
         onClose={() => setSettingsOpen(false)}
         onConfigSaved={cfg => { setTtsConfig(cfg); refreshLists(); }}
         onMediaUpdated={() => api.getMedia().then(m => setMedia(m.media))}

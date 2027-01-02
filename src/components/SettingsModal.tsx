@@ -1,17 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, FolderSearch, RefreshCw, Save, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { TranslateSettings, type TranslateSettingsHandle } from './TranslateSettings';
 import type { CharacterMeta, TtsConfig } from '../types/project';
+
+export type SettingsTab = 'tts' | 'translate' | 'assets' | 'dmm';
 
 interface SettingsModalProps {
   open: boolean;
+  initialTab?: SettingsTab;
   onClose: () => void;
   onConfigSaved: (cfg: TtsConfig) => void;
   onMediaUpdated: () => void;
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onConfigSaved, onMediaUpdated }) => {
-  const [tab, setTab] = useState<'tts' | 'assets' | 'dmm'>('tts');
+export const SettingsModal: React.FC<SettingsModalProps> = ({ open, initialTab = 'tts', onClose, onConfigSaved, onMediaUpdated }) => {
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const translateRef = useRef<TranslateSettingsHandle>(null);
+  const [saveMessage, setSaveMessage] = useState('');
   const [config, setConfig] = useState<TtsConfig | null>(null);
   const [characters, setCharacters] = useState<CharacterMeta[]>([]);
   const [pronCount, setPronCount] = useState(0);
@@ -35,26 +41,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onC
 
   useEffect(() => {
     if (!open) return;
+    setTab(initialTab);
+    setSaveMessage('');
     api.getTtsConfig().then(res => {
       setConfig(res.config);
       setCharacters(res.characters);
       setPronCount(res.pronunciationCount);
     });
     api.health().then(h => setHealth(h)).catch(() => {});
-  }, [open]);
+  }, [open, initialTab]);
 
   if (!open || !config) return null;
 
   const handleSave = async () => {
     setSaving(true);
     try {
+      await translateRef.current?.save();
       const res = await api.saveTtsConfig(config);
       onConfigSaved(res.config);
       const h = await api.health().catch(() => null);
       if (h) setHealth(h);
-      setTestResult({ ok: true, message: '配置已保存' });
+      setSaveMessage('设置已保存');
     } catch (e) {
-      setTestResult({ ok: false, message: String(e) });
+      setSaveMessage(`保存失败：${e instanceof Error ? e.message : e}`);
     } finally {
       setSaving(false);
     }
@@ -110,6 +119,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onC
         <div className="modal-tabs">
           <button className={`modal-tab ${tab === 'tts' ? 'active' : ''}`} onClick={() => setTab('tts')}>
             Irodori-TTS 配音
+          </button>
+          <button className={`modal-tab ${tab === 'translate' ? 'active' : ''}`} onClick={() => setTab('translate')}>
+            中译日
           </button>
           <button className={`modal-tab ${tab === 'assets' ? 'active' : ''}`} onClick={() => setTab('assets')}>
             本地角色资源包 & FFmpeg
@@ -221,6 +233,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onC
             </>
           )}
 
+          <div hidden={tab !== 'translate'}><TranslateSettings ref={translateRef} /></div>
+
           {tab === 'assets' && (
             <>
               <div className="field">
@@ -304,6 +318,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, onClose, onC
         </div>
 
         <div className="modal-foot">
+          <span className="save-note">{saveMessage}</span>
           <button className="top-button" onClick={onClose}>关闭</button>
           <button className="top-button primary" onClick={handleSave} disabled={saving}>
             <Save size={12} /> {saving ? '保存中...' : '保存设置'}

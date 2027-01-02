@@ -356,6 +356,11 @@ input[type='range']:hover::-webkit-slider-thumb { background: var(--accent); }
 .with-button { display: flex; gap: 6px; }
 .with-button .select { flex: 1; min-width: 0; }
 .hint { margin: 6px 0 0; color: var(--muted); }
+.hint.warn { color: var(--accent-text); }
+.top-button.wide { width: 100%; }
+.translate-message { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; padding: 8px 10px; border-radius: 6px; background: var(--raised); }
+.translate-message.bad { color: #f5a08e; }
+.save-note { margin-right: auto; align-self: center; color: var(--soft); }
 .actor-card { padding: 8px 10px 10px; margin-bottom: 8px; border-radius: 8px; background: #1f1f23; }
 .actor-card .input, .actor-card .select, .actor-card .icon-button.framed { background: #2b2b31; }
 .actor-card-head { display: flex; align-items: center; gap: 8px; }

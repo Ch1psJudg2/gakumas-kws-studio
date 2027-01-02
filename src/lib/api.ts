@@ -1,4 +1,4 @@
-import type { CatalogData, KwsProject, MediaLibrary, ProjectSummary, TtsConfig } from '../types/project';
+import type { CatalogData, KwsProject, MediaLibrary, ProjectSummary, TranslateConfig, TtsConfig } from '../types/project';
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -14,6 +14,8 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   }
   return data as T;
 }
+
+type TranslatePatch = Partial<Pick<TranslateConfig, 'baseUrl' | 'model' | 'notes'>> & { apiKey?: string };
 
 export const api = {
   health: () => jsonFetch<{
@@ -109,6 +111,24 @@ export const api = {
       project: KwsProject;
       results: Array<{ beatId: string; ok: boolean; durationSec?: number; mocked?: boolean; error?: string }>;
     }>('/api/tts/batch', { method: 'POST', body: JSON.stringify(payload) }),
+
+  getPronunciation: () => jsonFetch<{ rules: Array<{ from: string; to: string }> }>('/api/tts/pronunciation'),
+
+  getTranslateConfig: () => jsonFetch<{ config: TranslateConfig }>('/api/translate/config'),
+  saveTranslateConfig: (patch: TranslatePatch) =>
+    jsonFetch<{ config: TranslateConfig }>('/api/translate/config', { method: 'PUT', body: JSON.stringify(patch) }),
+  listTranslateModels: (patch: TranslatePatch) =>
+    jsonFetch<{ models: string[] }>('/api/translate/models', { method: 'POST', body: JSON.stringify(patch) }),
+  testTranslate: (patch: TranslatePatch) =>
+    jsonFetch<{ zh: string; ja: string; spoken: string; notes: string[] }>('/api/translate/test', { method: 'POST', body: JSON.stringify(patch) }),
+  translate: (payload: { beats: KwsProject['beats']; beatIds: string[] }) =>
+    jsonFetch<{ results: Array<{ beatId: string; text: string; ja: string; notes: string[] }>; missing: number; error: string }>('/api/translate', {
+      method: 'POST',
+      body: JSON.stringify({
+        beatIds: payload.beatIds,
+        beats: payload.beats.map(({ id, speaker, text, ttsText, actors }) => ({ id, speaker, text, ttsText, actors: actors.map(a => ({ id: a.id })) })),
+      }),
+    }),
 
   scanDmm: (gameDir: string) =>
     jsonFetch<{

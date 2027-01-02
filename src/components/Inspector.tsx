@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Camera, Library, Mic, Play, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Camera, Languages, Library, Mic, Play, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { DraftField } from './DraftField';
 import type {
   CatalogData,
@@ -38,9 +38,12 @@ interface InspectorProps {
   catalog: CatalogData | null;
   media: MediaLibrary | null;
   ttsBusy: boolean;
+  translating: boolean;
+  pronunciation: Array<{ from: string; to: string }>;
   // Changes with the same tag that follow closely become one undo step.
   onChangeBeat: (beatId: string, updater: (beat: KwsBeat) => KwsBeat, tag?: string) => void;
   onSynthesizeLine: (beatId: string) => void;
+  onTranslateLine: (beatId: string) => void;
   onPreviewAudio: (url: string) => void;
   onUploadMedia: (group: 'backgrounds' | 'props' | 'bgm' | 'sfx', file: File) => Promise<string | null>;
   onCaptureCamera: () => void;
@@ -72,6 +75,18 @@ const fileLabel = (path: string) => {
   const name = path.split('/').pop() || path;
   try { return decodeURIComponent(name); } catch { return name; }
 };
+
+// The words that the voice gets in kana, longest first as the server does it.
+function nameReadings(text: string, rules: InspectorProps['pronunciation']) {
+  let rest = text;
+  const found: string[] = [];
+  for (const rule of [...rules].sort((a, b) => b.from.length - a.from.length)) {
+    if (!rule.from || rule.from === rule.to || !/[一-龠A-Za-z]/u.test(rule.from) || !rest.includes(rule.from)) continue;
+    rest = rest.split(rule.from).join('\n');
+    found.push(`${rule.from}＝${rule.to}`);
+  }
+  return found;
+}
 
 interface ActorCardProps {
   actor: KwsActor;
@@ -181,10 +196,11 @@ const ActorCard: React.FC<ActorCardProps> = ({ actor, index, catalog, onPatch, o
 };
 
 const InspectorBase: React.FC<InspectorProps> = ({
-  beat, tab, onTab, catalog, media, ttsBusy, onChangeBeat, onSynthesizeLine, onPreviewAudio,
+  beat, tab, onTab, catalog, media, ttsBusy, translating, pronunciation, onChangeBeat, onSynthesizeLine, onTranslateLine, onPreviewAudio,
   onUploadMedia, onCaptureCamera, onResetCamera, onOpenLibrary,
 }) => {
   const characters = catalog?.characters || [];
+  const readings = useMemo(() => nameReadings(beat?.ttsText || '', pronunciation), [beat?.ttsText, pronunciation]);
 
   if (!beat) {
     return <aside className="right-panel panel"><div className="empty-note">在左侧或时间轴上选择一段对白</div></aside>;
@@ -282,8 +298,18 @@ const InspectorBase: React.FC<InspectorProps> = ({
               }
             >
               <Field label="日语台词">
-                <DraftField key={`${beat.id}-tts`} multiline value={beat.ttsText} placeholder="自然日语台词" onCommit={v => set({ ttsText: v })} />
+                <DraftField
+                  key={`${beat.id}-tts`} multiline value={beat.ttsText} placeholder="自己填写，或点下面的按钮从中文翻译"
+                  onCommit={v => set({ ttsText: v, ttsSourceText: undefined })}
+                />
               </Field>
+              <button className="top-button wide" disabled={translating || !beat.text.trim()} onClick={() => onTranslateLine(beat.id)}>
+                <Languages size={14} /> {translating ? '翻译中…' : beat.ttsText.trim() ? '按角色口吻重新翻译' : '按角色口吻译成日语'}
+              </button>
+              {beat.ttsText.trim() && beat.ttsSourceText !== undefined && beat.ttsSourceText !== beat.text && (
+                <p className="hint warn">中文字幕改过了，这句日语还是旧的</p>
+              )}
+              {readings.length > 0 && <p className="hint">配音读音：{readings.join('、')}</p>}
               <Field label="语气描述">
                 <DraftField key={`${beat.id}-caption`} value={beat.irodoriCaption} placeholder="例：少し照れながら、優しく話す。" onCommit={v => set({ irodoriCaption: v })} />
               </Field>

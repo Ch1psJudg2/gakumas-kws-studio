@@ -16,6 +16,7 @@ Irodori-TTS/
 Irodori-TTS-v4/
 ttsmodel/
 config/tts.local.json
+config/translate.local.json
 
 # Unity temp / generated files
 native-engine/unity/CreatorPlayer/Temp/
