@@ -5,10 +5,32 @@
 //   3. Built-in 'mock' mode (synthesizes clean duration-accurate placeholder WAV + lip-sync curve
 //      when user hasn't installed Irodori-TTS yet, so full preview/editing/export works day-1!)
 
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+
+const V5_SPEAKERS = new Set(['nasr', 'krnh', 'producer', 'narrator']);
+
+/**
+ * Return a shallow copy of beats ordered by (engineGroup, speaker, originalIndex)
+ * so multi-character batch synthesis switches v4.1 <-> v5 VRAM at most once.
+ */
+export function orderBeatsForBatchSynthesis(beats = []) {
+  return [...(Array.isArray(beats) ? beats : [])]
+    .map((beat, index) => ({ beat, index }))
+    .sort((a, b) => {
+      const sa = String(a.beat?.speaker || '');
+      const sb = String(b.beat?.speaker || '');
+      const ga = V5_SPEAKERS.has(sa) ? 1 : 0;
+      const gb = V5_SPEAKERS.has(sb) ? 1 : 0;
+      if (ga !== gb) return ga - gb;
+      if (sa !== sb) return sa.localeCompare(sb);
+      return a.index - b.index;
+    })
+    .map(item => item.beat);
+}
 
 export function loadJsonFile(filePath, fallback) {
   try {
@@ -180,6 +202,77 @@ export function createTtsService({ configDir, projectsDir }) {
   const userCfgPath = path.join(configDir, 'tts.local.json');
   const pronPath = path.join(configDir, 'pronunciation.json');
   const charsPath = path.join(configDir, 'characters.json');
+  const workspaceRoot = path.resolve(configDir, '..');
+  let startingPromise = null;
+
+  async function ensureLocalIrodoriServer(cfg) {
+    if (!cfg || cfg.mode === 'mock') return;
+    const rawUrl = String(cfg.baseUrl || 'http://127.0.0.1:7862').trim();
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return;
+    }
+    const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    if ((parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') || port !== '7862') {
+      return;
+    }
+    const baseUrl = rawUrl.replace(/\/+$/, '');
+    try {
+      const quick = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(1500) });
+      if (quick.ok) return;
+    } catch { /* not running yet */ }
+
+    const pythonExe = path.join(workspaceRoot, 'Irodori-TTS', '.venv', 'Scripts', 'python.exe');
+    const serverScript = path.join(workspaceRoot, 'tools', 'irodori-caption-server.py');
+    if (!fs.existsSync(pythonExe) || !fs.existsSync(serverScript)) {
+      return;
+    }
+
+    if (!startingPromise) {
+      startingPromise = (async () => {
+        const cacheDir = path.join(workspaceRoot, 'cache');
+        const irodoriCache = path.join(workspaceRoot, 'Irodori-TTS', '.cache');
+        await fsp.mkdir(cacheDir, { recursive: true });
+        await fsp.mkdir(path.join(irodoriCache, 'tmp'), { recursive: true });
+        const logFd = fs.openSync(path.join(cacheDir, 'irodori-server.log'), 'a');
+        try {
+          const child = spawn(pythonExe, [serverScript, '--port', '7862'], {
+            cwd: workspaceRoot,
+            detached: true,
+            windowsHide: true,
+            stdio: ['ignore', logFd, logFd],
+            env: {
+              ...process.env,
+              HF_HOME: path.join(irodoriCache, 'hf'),
+              TORCH_HOME: path.join(irodoriCache, 'torch'),
+              GRADIO_TEMP_DIR: path.join(irodoriCache, 'gradio'),
+              TMP: path.join(irodoriCache, 'tmp'),
+              TEMP: path.join(irodoriCache, 'tmp'),
+              GRADIO_ANALYTICS_ENABLED: 'False',
+              NO_PROXY: 'localhost,127.0.0.1,::1',
+            },
+          });
+          child.unref();
+        } finally {
+          fs.closeSync(logFd);
+        }
+
+        const deadline = Date.now() + 25000;
+        while (Date.now() < deadline) {
+          try {
+            const res = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(1500) });
+            if (res.ok) return;
+          } catch { /* wait */ }
+          await new Promise(r => setTimeout(r, 500));
+        }
+      })().finally(() => {
+        startingPromise = null;
+      });
+    }
+    await startingPromise;
+  }
 
   function getConfig() {
     const base = loadJsonFile(defaultCfgPath, {});
@@ -230,6 +323,8 @@ export function createTtsService({ configDir, projectsDir }) {
     const baseUrl = String(cfg.baseUrl || 'http://127.0.0.1:7862').replace(/\/+$/, '');
     const headers = {};
     if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+
+    await ensureLocalIrodoriServer(cfg);
 
     try {
       if (cfg.protocol === 'gradio') {
@@ -392,6 +487,7 @@ export function createTtsService({ configDir, projectsDir }) {
       mocked = true;
     } else {
       try {
+        await ensureLocalIrodoriServer(cfg);
         wavBuffer = cfg.protocol === 'gradio'
           ? await callGradioIrodori({ cfg, text: spokenText, voice: voiceId, caption: finalCaption })
           : await callOpenAiIrodori({ cfg, text: spokenText, voice: voiceId, caption: finalCaption });

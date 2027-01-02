@@ -14,7 +14,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compileScriptToProject, createProjectStore, reflowProject, validateProject } from '../server/project-store.mjs';
-import { createTtsService } from '../server/tts-service.mjs';
+import { createTtsService, orderBeatsForBatchSynthesis } from '../server/tts-service.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tts = createTtsService({
@@ -174,13 +174,14 @@ async function main() {
     const proj = await store.getProject(projId);
     const onlyBeat = flags.beat ? String(flags.beat) : null;
     const modeOverride = flags.mode ? String(flags.mode) : null;
-    const results = [];
+    const eligible = (proj.beats || []).filter(beat => {
+      if (onlyBeat && beat.id !== onlyBeat) return false;
+      if (beat.speaker === 'narrator' && !beat.ttsText) return false;
+      return Boolean(String(beat.ttsText || beat.text || '').trim());
+    });
+    const resultByBeatId = new Map();
 
-    for (const beat of proj.beats) {
-      if (onlyBeat && beat.id !== onlyBeat) continue;
-      if (beat.speaker === 'narrator' && !beat.ttsText) continue;
-      const speechSource = String(beat.ttsText || beat.text || '').trim();
-      if (!speechSource) continue;
+    for (const beat of orderBeatsForBatchSynthesis(eligible)) {
       const res = await tts.synthesizeLine({
         projectId: proj.id,
         beatId: beat.id,
@@ -202,8 +203,9 @@ async function main() {
         spokenText: res.spokenText,
         voiceId: res.voiceId,
       };
-      results.push({ beatId: beat.id, durationSec: res.durationSec, mocked: res.mocked, cached: res.cached });
+      resultByBeatId.set(beat.id, { beatId: beat.id, durationSec: res.durationSec, mocked: res.mocked, cached: res.cached });
     }
+    const results = eligible.map(b => resultByBeatId.get(b.id));
 
     const saved = await store.saveProject(proj.id, reflowProject(proj));
     return out({ ok: true, projectId: saved.id, totalDuration: saved.meta.totalDuration, synthesized: results.length, results });

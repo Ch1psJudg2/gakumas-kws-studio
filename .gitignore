@@ -12,6 +12,10 @@ tools/unity/
 tools/unity-hub/
 tools/python-venv/
 tools/ffmpeg/
+Irodori-TTS/
+Irodori-TTS-v4/
+ttsmodel/
+config/tts.local.json
 
 # Unity temp / generated files
 native-engine/unity/CreatorPlayer/Temp/

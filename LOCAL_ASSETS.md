@@ -86,6 +86,12 @@
 - **`native-engine/unity/CreatorPlayer/Assets/Resources/DialogueFonts/`（63.82 MB）**：3 个中文字体本体（`LXGWWenKai-Regular.ttf`、`NotoSansCJKsc-Regular.otf`、`NotoSerifCJKsc-Regular.otf`；对应的 `.txt` 授权与 `.meta` 已在 Git 仓内）。
 - **`native-engine/resources/common/shared/`（8 张 `.png`，2.68 MB）**：配对的 8 个 UUID `.json` 已在 Git 仓内。
 
+### 2.10 本地 Irodori-TTS 双引擎与 16 角色 LoRA 语音包（均已被 `.gitignore` 排除）
+- **`Irodori-TTS/`**：`v5` 主分支源码、`.venv` Python 3.12 + CUDA 12.8 运行环境、`.cache/hf/` 已缓存 `Irodori-TTS-v5-Small` / `Irodori-TTS-v4.1-Small` / `Semantic-DACVAE-Japanese-32dim` / `silentcipher`，以及 `voices/producer.wav` 制作人统一参考音色。
+- **`Irodori-TTS-v4/`**：通过 `git worktree` 检出的 `v4` tag 源码，共享 `Irodori-TTS/.venv`。
+- **`ttsmodel/`**：16 位角色完整 LoRA 语音包 `*_lora/` 及原始 `.zip`（其中 `asari_lora/small` 与 `rinha_lora/small` 为 `v5-Small`，其余 14 位角色 `small` 为 `v4.1-Small`，全部 16 位 `large` 为 `v4-Large`）。
+- **`config/tts.local.json`**：本机 17 角色声源映射与 `mode: "irodori"` 本地配音配置。
+
 ---
 
 ## 3. 工作区外只读资源目录（`D:\`，严禁写入或修改）

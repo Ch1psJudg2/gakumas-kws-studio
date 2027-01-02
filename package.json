@@ -1,6 +1,6 @@
 {
   "name": "gakumas-kws-studio",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "初星怪文书工坊 (Gakumas KWS Studio) - 本地 3D 怪文书可视化创作、AI Agent 协同与 Irodori-TTS 自动配音工作台",

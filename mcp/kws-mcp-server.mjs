@@ -10,7 +10,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { compileScriptToProject, createProjectStore, reflowProject, validateProject } from '../server/project-store.mjs';
-import { createTtsService } from '../server/tts-service.mjs';
+import { createTtsService, orderBeatsForBatchSynthesis } from '../server/tts-service.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -27,7 +27,7 @@ const store = createProjectStore({
 });
 
 const server = new Server(
-  { name: 'gakumas-kws-studio', version: '1.0.0' },
+  { name: 'gakumas-kws-studio', version: '1.0.1' },
   { capabilities: { tools: {} } }
 );
 
@@ -246,12 +246,13 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
     if (name === 'kws_synthesize_tts') {
       const proj = await store.getProject(String(args.projectId));
       const filterSet = Array.isArray(args.beatIds) && args.beatIds.length ? new Set(args.beatIds) : null;
-      const results = [];
-      for (const beat of proj.beats) {
-        if (filterSet && !filterSet.has(beat.id)) continue;
-        if (beat.speaker === 'narrator' && !beat.ttsText) continue;
-        const speechSource = String(beat.ttsText || beat.text || '').trim();
-        if (!speechSource) continue;
+      const eligible = (proj.beats || []).filter(beat => {
+        if (filterSet && !filterSet.has(beat.id)) return false;
+        if (beat.speaker === 'narrator' && !beat.ttsText) return false;
+        return Boolean(String(beat.ttsText || beat.text || '').trim());
+      });
+      const resultByBeatId = new Map();
+      for (const beat of orderBeatsForBatchSynthesis(eligible)) {
         try {
           const r = await tts.synthesizeLine({
             projectId: proj.id,
@@ -274,12 +275,13 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
             spokenText: r.spokenText,
             voiceId: r.voiceId,
           };
-          results.push({ beatId: beat.id, ok: true, durationSec: r.durationSec, mocked: r.mocked });
+          resultByBeatId.set(beat.id, { beatId: beat.id, ok: true, durationSec: r.durationSec, mocked: r.mocked });
         } catch (err) {
           beat.voice = { ...(beat.voice || {}), status: 'error', error: err?.message || String(err) };
-          results.push({ beatId: beat.id, ok: false, error: err?.message || String(err) });
+          resultByBeatId.set(beat.id, { beatId: beat.id, ok: false, error: err?.message || String(err) });
         }
       }
+      const results = eligible.map(b => resultByBeatId.get(b.id));
       const saved = await store.saveProject(proj.id, reflowProject(proj));
       return reply({ ok: true, projectId: saved.id, totalDuration: saved.meta.totalDuration, results });
     }

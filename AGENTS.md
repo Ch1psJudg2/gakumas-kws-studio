@@ -28,11 +28,11 @@
 - **核心文件地图**：
   - 前端 UI 与 2D 合成：`src/App.tsx`、`src/lib/compositor.ts`（2D 字幕/分屏遮罩/P 立绘/贴纸/转场叠加在 WebGL 画布之上）、`src/components/Timeline.tsx`（时间轴竖线支持点击与拖拽 scrub）、`src/components/Inspector.tsx`、`src/components/AssetBrowser.tsx`。
   - 3D 舞台引擎：`public/engine/stage-host.html`、`public/engine/stage-bridge.js`、`public/engine/live-portrait.js`、`public/engine/stage-attention.js`、`public/engine/portrait-texture-budget.js`。
-  - 工程/TTS/导出后端：`server/project-store.mjs`（工程读写、时间轴 `reflowProject`、剧本编译 `compileScriptToProject`、工程校验 `validateProject`）、`server/tts-service.mjs` + `config/tts.local.json` + `tools/irodori-caption-server.py`（本地 Irodori-TTS 合成、180 条专名发音替换与 30Hz 口型曲线提取）、`server/export-service.mjs`（调用 `tools/ffmpeg/ffmpeg.exe` NVENC/x264 导出 1080p60 MP4）。
+  - 工程/TTS/导出后端：`server/project-store.mjs`（工程读写、时间轴 `reflowProject`、剧本编译 `compileScriptToProject`、工程校验 `validateProject`）、`server/tts-service.mjs` + `config/tts.local.json` + `tools/irodori-caption-server.py` + `tools/irodori-worker.py`（双引擎 `v4.1-Small` / `v5-Small` 本地 Irodori-TTS 合成、自动按需拉起与显存切换、180 条专名发音替换与 30Hz 口型曲线提取）、`server/export-service.mjs`（调用 `tools/ffmpeg/ffmpeg.exe` NVENC/x264 导出 1080p60 MP4）。
   - Agent 制片入口：`cli/kws.mjs`、`mcp/kws-mcp-server.mjs`、创作工作流技能 `skills/gakumas-kws-creator/SKILL.md`（本地镜像：`.agents/skills/gakumas-kws-creator/SKILL.md`）。
 
 ## 5. GitHub 纯代码仓库协作边界（远端 Agent 必读）
-- **仓内刻意排除的本地内容**（见 `.gitignore`）：全部美术/媒体/字体/3D 二进制资产（`*.png`/`*.webp`/`*.gif`/`*.glb`/`*.obj`/`*.otf`/`*.ttf`/`*.wav`/`*.mp4` 等）、编译后的启动器 `*.exe`、`cache/`、`node_modules/`、`dist/`、`exports/` 以及本地工具链（`tools/unity/`、`tools/unity-hub/`、`tools/python-venv/`、`tools/ffmpeg/`）。
+- **仓内刻意排除的本地内容**（见 `.gitignore`）：全部美术/媒体/字体/3D 二进制资产（`*.png`/`*.webp`/`*.gif`/`*.glb`/`*.obj`/`*.otf`/`*.ttf`/`*.wav`/`*.mp4` 等）、编译后的启动器 `*.exe`、`cache/`、`node_modules/`、`dist/`、`exports/`、`Irodori-TTS/`、`Irodori-TTS-v4/`、`ttsmodel/`、`config/tts.local.json` 以及本地工具链（`tools/unity/`、`tools/unity-hub/`、`tools/python-venv/`、`tools/ffmpeg/`）。
 - **仓内完整保留的内容**：全部前后端 / CLI / MCP / Electron / Unity C# / Shader / Python 源码、`tools/*.py`、JSON 资源清单、`public/engine/secondary-motion-profiles/` 二次运动物理数据、`config/`、`skills/`、`tests/` 及 `projects/demo-christmas/project.kws.json`。
 - **本地美术资产目录清单**：用户本机完整美术/媒体/二进制资源目录、当前缓存覆盖状态（如 16/16 默认服装 vs 非默认服装 R2 缓存现状）及排查说明见 [LOCAL_ASSETS.md](LOCAL_ASSETS.md)。
 - **严禁误删缺失资产引用**：在干净克隆环境中看不到 `/presets/producer/p.png`、`/engine/assets/*`、`DialogueFonts/` 字体本体或 `projects/*/audio/*.wav` 属于**预期现象**；这些文件存在于用户本机，**不要**删除代码中的引用路径或 Unity 的 `.meta` 文件。

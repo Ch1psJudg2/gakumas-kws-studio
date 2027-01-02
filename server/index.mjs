@@ -12,7 +12,7 @@ import { createDmmScanner } from './dmm-scanner.mjs';
 import { createExportService } from './export-service.mjs';
 import { compileScriptToProject, createProjectStore, reflowProject, validateProject } from './project-store.mjs';
 import { createR2CacheMirror } from './r2-cache.mjs';
-import { createTtsService } from './tts-service.mjs';
+import { createTtsService, orderBeatsForBatchSynthesis } from './tts-service.mjs';
 import { createUnityHostService } from './unity-host-service.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -294,13 +294,15 @@ const server = http.createServer(async (req, res) => {
       if (!projectId) return sendJson(res, 400, { error: '缺少 projectId' });
       const project = body.project || await projectStore.getProject(projectId);
       const beatIds = Array.isArray(body.beatIds) && body.beatIds.length ? new Set(body.beatIds) : null;
-      const results = [];
+      const beats = project.beats || [];
+      const eligible = beats.filter(beat => {
+        if (beatIds && !beatIds.has(beat.id)) return false;
+        if (beat.speaker === 'narrator' && !beat.ttsText) return false;
+        return Boolean(String(beat.ttsText || beat.text || '').trim());
+      });
+      const resultByBeatId = new Map();
 
-      for (const beat of project.beats || []) {
-        if (beatIds && !beatIds.has(beat.id)) continue;
-        if (beat.speaker === 'narrator' && !beat.ttsText) continue;
-        const speechSource = String(beat.ttsText || beat.text || '').trim();
-        if (!speechSource) continue;
+      for (const beat of orderBeatsForBatchSynthesis(eligible)) {
         try {
           const r = await ttsService.synthesizeLine({
             projectId,
@@ -323,12 +325,13 @@ const server = http.createServer(async (req, res) => {
             spokenText: r.spokenText,
             voiceId: r.voiceId,
           };
-          results.push({ beatId: beat.id, ok: true, durationSec: r.durationSec, mocked: r.mocked, cached: r.cached });
+          resultByBeatId.set(beat.id, { beatId: beat.id, ok: true, durationSec: r.durationSec, mocked: r.mocked, cached: r.cached });
         } catch (err) {
           beat.voice = { ...(beat.voice || {}), status: 'error', error: err?.message || String(err) };
-          results.push({ beatId: beat.id, ok: false, error: err?.message || String(err) });
+          resultByBeatId.set(beat.id, { beatId: beat.id, ok: false, error: err?.message || String(err) });
         }
       }
+      const results = eligible.map(b => resultByBeatId.get(b.id));
 
       const saved = await projectStore.saveProject(projectId, reflowProject(project));
       return sendJson(res, 200, { project: saved, results });
