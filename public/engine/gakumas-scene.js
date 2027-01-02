@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { hdrLinearColor, usesAlphaCoverage, applyRootTransform, beatUsesStageDefaultPlacement, decalUv, layoutCameraView, linearColor, pickLayoutActor, reflectionProbeBox, resolveBeatSceneCameraOptions, resolveVolumeStack, retreatCameraView, sceneEffectProfile, sceneFogWithOverride, sceneLayoutOptions, scenePost, sceneSphereFog, sceneDepthFog, sceneCloudLayers, sceneActorLight, sceneLightData, sceneRootTransform, selectReflectionProbe, shCoefficients, validateSceneSidecar } from './gakumas-scene-core.js?v=20261123-scsp-bloom-cover';
+import { hdrLinearColor, usesAlphaCoverage, applyRootTransform, beatUsesStageDefaultPlacement, decalUv, layoutCameraView, linearColor, pickLayoutActor, reflectionProbeBox, resolveBeatSceneCameraOptions, resolveVolumeStack, retreatCameraView, sceneEffectProfile, sceneFogOverride, sceneFogWithOverride, sceneLayoutOptions, scenePost, sceneSphereFog, sceneDepthFog, sceneCloudLayers, sceneActorLight, sceneLightData, sceneRootTransform, selectReflectionProbe, shCoefficients, validateSceneSidecar } from './gakumas-scene-core.js?v=20270102-noon-haze';
 import { calibratedBeatLayout, defaultSceneLayoutId, withScenePlacementOverrides } from './scene-placement-overrides.js?v=20261027-calibrated-beat-v1';
 import { activityForScene, checkAnchorPlan, nearestSafePoint, pathIsClear, validateActivity } from './scene-activity.js?v=20261028-block-boxes-v1';
 import { createSceneEffects } from './gakumas-scene-effects.js?v=20261028-hot-spring-v1';
@@ -984,7 +984,9 @@ export class GakumasSceneStage {
         this.shared.gkSceneFromWorld.value.setFromMatrix4(new THREE.Matrix4().makeRotationY(-transform.rotationY));
         this.shared.gkWorldToScene.value.copy(this.root.matrixWorld).invert();
         const { stack, volumes, activeComponents } = resolveVolumeStack(this.sidecar.volumes, layout.camera?.position || actor?.position || [0, 0, 0]);
-        const fog = sceneFogWithOverride(sceneSphereFog(stack), sceneEffectProfile(this.sidecar.scene, this.sidecar.effects)?.fogOverride);
+        const sourceFog = sceneSphereFog(stack);
+        const fog = sceneFogWithOverride(sourceFog, sceneEffectProfile(this.sidecar.scene, this.sidecar.effects)?.fogOverride
+            || sceneFogOverride(this.sidecar.scene, sourceFog));
         // Roll out the missing shader features on the audited noon riverbed.
         // Other maps keep their existing appearance until their inputs are checked.
         const depthFog = this.sidecar.scene === RIVERBED_NOON ? sceneDepthFog(stack, activeComponents, this.riverbedAssets?.data.depthFog) : null;

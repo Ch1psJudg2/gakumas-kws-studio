@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OutlineEffect } from 'three/addons/effects/OutlineEffect.js?v=20261005-hair-outline-v1';
-import { GakumasLookPass } from './gakumas-look.js?v=20261123-glow';
-import { GakumasPostPass, disposePostTargets } from './gakumas-post.js?v=20261123-bloom-square';
+import { GakumasLookPass } from './gakumas-look.js?v=20270102-noon-haze';
+import { GakumasPostPass, disposePostTargets } from './gakumas-post.js?v=20270102-noon-haze';
 import { collectPostTargets, estimateRendererResources } from './gpu-resource-estimator.js?v=20261115-game-bloom-v2';
 import { flatPlatePostSettings, rendererLogicalSize, resetRendererCanvasViewport, shouldAccumulateStageLayers } from './stage-renderer-core.js?v=20261217-plate-post';
 

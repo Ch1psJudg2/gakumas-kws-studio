@@ -1,5 +1,5 @@
 import * as THREE from './vendor/three/build/three.module.js';
-import { bloomLevels, bloomStrength, haltonSequence, srgbToLinear } from './gakumas-scene-core.js?v=20261123-scsp-bloom-cover';
+import { bloomLevels, bloomStrength, haltonSequence, srgbToLinear } from './gakumas-scene-core.js?v=20270102-noon-haze';
 import { clampTaaMotion, mergeTaaMotion, decayTaaMotion } from './gakumas-taa-motion.js?v=20261027-motion-aware-taa-v1';
 import { createVelocityMaterial, rememberSceneMotion, renderSceneVelocity } from './gakumas-taa-velocity.js?v=20261115-lamp-taa-v3';
 import { GRADE_GLSL, applyGradeUniforms, gradeUniforms } from './gakumas-color-grade.js?v=20261115-glow-grade-v1';

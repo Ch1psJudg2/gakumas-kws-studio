@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { callVoicevox, isVoicevoxVoice, listVoicevoxVoices, voicevoxTone, voicevoxUrl } from './voicevox.mjs';
 
 export { orderBeatsForBatchSynthesis } from '../shared/voice-order.mjs';
 
@@ -179,13 +180,14 @@ export function generateMockSpeechWav(text, { sampleRate = 24000 } = {}) {
 }
 
 /** Names the cause of a failed request, so that the page can tell the user what to do about it. */
-export function describeTtsFailure(error, baseUrl, timeoutMs) {
+export function describeTtsFailure(error, baseUrl, timeoutMs, engine = 'tts') {
+  const service = engine === 'voicevox' ? 'VOICEVOX' : '本地 TTS 服务';
   const fail = (code, status, message) => Object.assign(new Error(message), { code, status });
   if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-    return fail('tts-timeout', 504, `等了 ${Math.round(timeoutMs / 1000)} 秒，本地 TTS 服务（${baseUrl}）还没有返回声音。`);
+    return fail(`${engine}-timeout`, 504, `等了 ${Math.round(timeoutMs / 1000)} 秒，${service}（${baseUrl}）还没有返回声音。`);
   }
   // fetch reports every network failure as a TypeError.
-  if (error instanceof TypeError) return fail('tts-offline', 502, `连不上本地 TTS 服务（${baseUrl}）。`);
+  if (error instanceof TypeError) return fail(`${engine}-offline`, 502, `连不上${engine === 'voicevox' ? ' ' : ''}${service}（${baseUrl}）。`);
   return fail('tts-failed', 502, error?.message || String(error));
 }
 
@@ -273,7 +275,9 @@ export function createTtsService({ configDir, projectsDir }) {
     return {
       ...base,
       ...user,
-      voices: { ...(base.voices || {}), ...(user.voices || {}) },
+      // An empty Voice ID means "as shipped".
+      voices: { ...(base.voices || {}), ...Object.fromEntries(Object.entries(user.voices || {}).filter(([, voice]) => voice)) },
+      voicevox: { ...(base.voicevox || {}), ...(user.voicevox || {}) },
     };
   }
 
@@ -283,6 +287,7 @@ export function createTtsService({ configDir, projectsDir }) {
       ...current,
       ...patch,
       voices: { ...(current.voices || {}), ...(patch?.voices || {}) },
+      voicevox: { ...(current.voicevox || {}), ...(patch?.voicevox || {}) },
     };
     await fsp.mkdir(configDir, { recursive: true });
     await fsp.writeFile(userCfgPath, JSON.stringify(next, null, 2), 'utf8');
@@ -436,11 +441,14 @@ export function createTtsService({ configDir, projectsDir }) {
     const chars = getCharacters();
     const charMeta = chars.find(c => c.id === speaker);
     const voiceId = cfg.voices?.[speaker] || (speaker === 'producer' ? cfg.voices?.producer : '') || 'none';
+    const useVoicevox = activeMode !== 'mock' && isVoicevoxVoice(voiceId);
     const finalCaption = String(caption || charMeta?.defaultCaption || '').trim().slice(0, 160);
 
     const fingerprint = crypto
       .createHash('sha256')
-      .update(JSON.stringify({ activeMode, speaker, voiceId, spokenText, finalCaption, model: cfg.model }))
+      .update(JSON.stringify(useVoicevox
+        ? { engine: 'voicevox', voiceId, spokenText, tone: voicevoxTone(cfg.voicevox) }
+        : { activeMode, speaker, voiceId, spokenText, finalCaption, model: cfg.model }))
       .digest('hex')
       .slice(0, 16);
 
@@ -481,9 +489,12 @@ export function createTtsService({ configDir, projectsDir }) {
       analysis = { durationSec: mock.durationSec, lipCurve: mock.lipCurve };
       mocked = true;
     } else {
+      const timeoutMs = Number(cfg.timeoutMs) || 60000;
       try {
-        await ensureLocalIrodoriServer(cfg);
-        wavBuffer = cfg.protocol === 'gradio'
+        if (!useVoicevox) await ensureLocalIrodoriServer(cfg);
+        wavBuffer = useVoicevox
+          ? await callVoicevox({ config: cfg.voicevox, voice: voiceId, text: spokenText, timeoutMs })
+          : cfg.protocol === 'gradio'
           ? await callGradioIrodori({ cfg, text: spokenText, voice: voiceId, caption: finalCaption })
           : await callOpenAiIrodori({ cfg, text: spokenText, voice: voiceId, caption: finalCaption });
         analysis = analyzeWavBuffer(wavBuffer);
@@ -494,7 +505,9 @@ export function createTtsService({ configDir, projectsDir }) {
           analysis = { durationSec: mock.durationSec, lipCurve: mock.lipCurve };
           mocked = true;
         } else {
-          throw describeTtsFailure(err, cfg.baseUrl, Number(cfg.timeoutMs) || 60000);
+          throw useVoicevox
+            ? describeTtsFailure(err, voicevoxUrl(cfg.voicevox), timeoutMs, 'voicevox')
+            : describeTtsFailure(err, cfg.baseUrl, timeoutMs);
         }
       }
     }
@@ -515,7 +528,15 @@ export function createTtsService({ configDir, projectsDir }) {
     };
   }
 
+  async function listVoicevox(override = {}) {
+    const config = { ...getConfig().voicevox, ...override };
+    return listVoicevoxVoices(config).catch(error => {
+      throw describeTtsFailure(error, voicevoxUrl(config), 8000, 'voicevox');
+    });
+  }
+
   return {
+    listVoicevox,
     getConfig,
     saveConfig,
     getPronunciation,

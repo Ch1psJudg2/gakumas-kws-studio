@@ -9,10 +9,55 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { layClips } from '../shared/clips.mjs';
 import { TRANSITION_SOUND, transitionSounds } from '../shared/transition.mjs';
 
 const execFileAsync = promisify(execFile);
+// Inputs of one ffmpeg call. More are mixed in several passes.
+const MIX_INPUTS = 40;
 const STUDIO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** The ffmpeg filters that cut, level and place one sound. */
+export function clipFilter(clip) {
+  const chain = ['aresample=48000', 'aformat=sample_fmts=fltp:channel_layouts=stereo'];
+  if (clip.maxDur) {
+    const from = clip.trimSec || 0;
+    chain.push(`atrim=${from.toFixed(3)}:${(from + clip.maxDur).toFixed(3)}`, 'asetpts=PTS-STARTPTS');
+    if (clip.fade && clip.maxDur > 1.2) {
+      chain.push('afade=t=in:st=0:d=0.4', `afade=t=out:st=${Math.max(0, clip.maxDur - 0.6).toFixed(3)}:d=0.6`);
+    }
+  }
+  chain.push(`volume=${clip.volume.toFixed(3)}`);
+  if (clip.delayMs > 0) chain.push(`adelay=${clip.delayMs}|${clip.delayMs}`);
+  return chain.join(',');
+}
+
+// Asking ffmpeg about a file without an output ends with an error; the answer is in the log.
+async function hasAudio(ffmpegPath, file) {
+  const log = await execFileAsync(ffmpegPath, ['-hide_banner', '-i', file]).then(r => r.stderr, e => String(e?.stderr || ''));
+  return /Stream #.*Audio:/.test(log);
+}
+
+/** Mixes sounds in groups until they fit into one call, so that none is left out of a long project. */
+async function premix(session, clips) {
+  if (clips.length <= MIX_INPUTS) return clips;
+  const mixed = [];
+  for (let i = 0; i < clips.length; i += MIX_INPUTS) {
+    const group = clips.slice(i, i + MIX_INPUTS);
+    const file = path.join(session.tmpDir, `mix-${clips.length}-${i}.wav`);
+    const filters = group.map((clip, k) => `[${k}:a]${clipFilter(clip)}[m${k}]`);
+    filters.push(`${group.map((_, k) => `[m${k}]`).join('')}amix=inputs=${group.length}:duration=longest:dropout_transition=0:normalize=0[out]`);
+    await execFileAsync(session.ffmpegPath, [
+      '-y',
+      ...group.flatMap(clip => [...(clip.loop ? ['-stream_loop', '-1'] : []), '-i', clip.file]),
+      '-filter_complex', filters.join(';'),
+      // Float samples: the sum may be louder than full scale until the limiter of the last pass.
+      '-map', '[out]', '-c:a', 'pcm_f32le', file,
+    ], { timeout: 900000, maxBuffer: 8 * 1024 * 1024 });
+    mixed.push({ file, delayMs: 0, volume: 1, loop: false, maxDur: null });
+  }
+  return premix(session, mixed);
+}
 
 /**
  * Resolve ffmpeg.exe reliably even before a fresh Windows shell picks up updated PATH after winget install.
@@ -195,7 +240,7 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
         audioClips.push({
           file,
           delayMs: Math.max(0, Math.round((Number(b.speechStart ?? b.startTime) || 0) * 1000)),
-          volume: 1.0,
+          volume: Number.isFinite(Number(b.voiceVolume ?? 1)) ? Number(b.voiceVolume ?? 1) : 1,
           loop: false,
           maxDur: null,
         });
@@ -226,6 +271,7 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
           delayMs: Math.max(0, Math.round(activeBgm.startSec * 1000)),
           volume: activeBgm.volume,
           loop: true,
+          fade: true,
           maxDur: dur,
         });
         activeBgm = null;
@@ -250,7 +296,24 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
       }
       flushBgm(totalDur);
 
-      // 4. Transition sound: one input, repeated at every transition
+      // 4. Imported sounds, and the sound of imported videos
+      for (const clip of layClips(session.project?.clips, beats)) {
+        if (clip.kind !== 'audio' && clip.kind !== 'video') continue;
+        const file = resolveMediaFile(clip.src, 'external', session.projectId);
+        const volume = Number(clip.volume ?? 1);
+        const maxDur = Math.min(clip.length, totalDur - clip.startTime);
+        if (!file || !(volume > 0) || maxDur <= 0 || !(await hasAudio(session.ffmpegPath, file))) continue;
+        audioClips.push({
+          file,
+          delayMs: Math.round(clip.startTime * 1000),
+          volume,
+          loop: false,
+          trimSec: Math.max(0, Number(clip.trimSec) || 0),
+          maxDur,
+        });
+      }
+
+      // 5. Transition sound: one input, repeated at every transition
       const soundTimes = transitionSounds(beats);
       const soundFile = path.join(STUDIO_ROOT, 'public', ...TRANSITION_SOUND.url.split('/').filter(Boolean));
       const withSounds = soundTimes.length > 0 && fs.existsSync(soundFile);
@@ -268,8 +331,7 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
           finalPath,
         ], { timeout: 600000 });
       } else {
-        // Limit direct inputs to 64 per pass; mix via filter_complex
-        const limited = audioClips.slice(0, 64);
+        const limited = await premix(session, audioClips);
         const muxArgs = ['-y', '-i', session.rawVideoPath];
         const filterParts = [];
         const mixLabels = [];
@@ -279,17 +341,8 @@ export function createExportService({ exportsDir, projectsDir, mediaDir, getTtsC
           if (clip.loop) muxArgs.push('-stream_loop', '-1');
           muxArgs.push('-i', clip.file);
 
-          const chain = [`aresample=48000`, `aformat=sample_fmts=fltp:channel_layouts=stereo`];
-          if (clip.maxDur) {
-            chain.push(`atrim=0:${clip.maxDur.toFixed(3)}`);
-            if (clip.maxDur > 1.2) {
-              chain.push(`afade=t=in:st=0:d=0.4`, `afade=t=out:st=${Math.max(0, clip.maxDur - 0.6).toFixed(3)}:d=0.6`);
-            }
-          }
-          chain.push(`volume=${clip.volume.toFixed(3)}`);
-          if (clip.delayMs > 0) chain.push(`adelay=${clip.delayMs}|${clip.delayMs}`);
           const label = `a${idx}`;
-          filterParts.push(`[${inputIndex}:a]${chain.join(',')}[${label}]`);
+          filterParts.push(`[${inputIndex}:a]${clipFilter(clip)}[${label}]`);
           mixLabels.push(`[${label}]`);
         });
 

@@ -7,9 +7,11 @@
 // - Filters (Memory B&W, Thought Vignette) & the macaron stripe transition
 // - Reference-video Bilibili Pill Subtitle Box (default) + Game ADV Gradient Nameplate Box (toggleable)
 
+import { backgroundStart, isClipActive, mediaKind } from '../../shared/clips.mjs';
 import { transitionProgress } from '../../shared/transition.mjs';
+import { videoFrame } from './clip-media';
 import { drawMacaronTransition } from './macaron-transition';
-import type { CharacterMeta, FilterKind, KwsActor, KwsBeat, KwsProject, StageBridgeAPI } from '../types/project';
+import type { CharacterMeta, FilterKind, KwsActor, KwsBeat, KwsClip, KwsProject, StageBridgeAPI } from '../types/project';
 
 const W = 1920;
 const H = 1080;
@@ -62,9 +64,15 @@ export function sampleLipLevel(beat: KwsBeat, timeSec: number): number {
   return Math.max(0, Math.min(0.75, 0.35 + 0.35 * Math.sin(speechOffset * 16) * Math.cos(speechOffset * 5.2)));
 }
 
+type Picture = HTMLImageElement | HTMLVideoElement;
+
+const pictureSize = (picture: Picture) => (picture instanceof HTMLVideoElement
+  ? { width: picture.videoWidth || 1, height: picture.videoHeight || 1 }
+  : { width: picture.naturalWidth || picture.width || 1, height: picture.naturalHeight || picture.height || 1 });
+
 function drawCoverImage(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: Picture,
   dx: number,
   dy: number,
   dw: number,
@@ -72,8 +80,7 @@ function drawCoverImage(
   pan: 'none' | 'zoom-in' | 'pan-left' | 'pan-right' = 'none',
   progress = 0
 ) {
-  const iw = img.naturalWidth || img.width || 1;
-  const ih = img.naturalHeight || img.height || 1;
+  const { width: iw, height: ih } = pictureSize(img);
   let zoom = 1;
   let panX = 0.5;
   if (pan === 'zoom-in') zoom = 1 + 0.06 * progress;
@@ -188,15 +195,17 @@ function drawBilibiliPillSubtitle(
   text: string,
   speakerMeta: CharacterMeta | undefined,
   speakerLabel: string,
-  showSpeakerTag: boolean
+  showSpeakerTag: boolean,
+  // Centre and size of an extra subtitle; the subtitle of a line sits at the bottom.
+  place?: { x: number; y: number; scale: number }
 ) {
-  if (!text.trim()) return;
+  if (!text.trim()) return null;
   ctx.save();
   const fontSize = 38;
   const lineHeight = 52;
   ctx.font = `700 ${fontSize}px "Microsoft YaHei", "Noto Sans SC", "PingFang SC", sans-serif`;
   const lines = wrapCjkLines(ctx, text, 1380);
-  if (!lines.length) { ctx.restore(); return; }
+  if (!lines.length) { ctx.restore(); return null; }
 
   const maxLineW = Math.max(...lines.map(l => ctx.measureText(l).width));
   const padX = 34;
@@ -205,6 +214,11 @@ function drawBilibiliPillSubtitle(
   const boxH = lines.length * lineHeight + padY * 2 - 8;
   const boxX = (W - boxW) / 2;
   const boxY = H - boxH - 36;
+  if (place) {
+    ctx.translate(place.x * W, place.y * H);
+    ctx.scale(place.scale, place.scale);
+    ctx.translate(-W / 2, -(boxY + boxH / 2));
+  }
 
   // Soft elevation shadow + translucent character-colored rounded pill (exact Narcissuu video look!)
   ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
@@ -250,6 +264,7 @@ function drawBilibiliPillSubtitle(
   });
 
   ctx.restore();
+  return { width: boxW, height: boxH };
 }
 
 function drawGameAdvSubtitle(
@@ -321,31 +336,83 @@ function drawGameAdvSubtitle(
   ctx.restore();
 }
 
-function drawScreenFilter(ctx: CanvasRenderingContext2D, filter: KwsBeat['filter']) {
+export const DEFAULT_FILTER_STRENGTH = 0.5;
+export const DEFAULT_TEXT_Y = 0.78;
+
+// The preview takes the colour out of the 3D picture with CSS, and only needs the edges from here.
+function drawScreenFilter(ctx: CanvasRenderingContext2D, { filter, filterStrength }: KwsBeat, edgesOnly = false) {
   if (!filter || filter === 'none') return;
+  const strength = Math.max(0, Math.min(1, filterStrength ?? DEFAULT_FILTER_STRENGTH));
   if (filter === 'thought-vignette') {
     ctx.save();
     // Inner monologue: only the edges of the picture get a little darker.
     const grad = ctx.createRadialGradient(W / 2, H / 2, H * 0.55, W / 2, H / 2, Math.hypot(W, H) / 2);
     grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    grad.addColorStop(0.5, 'rgba(0, 0, 0, 0.12)');
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0.42)');
+    grad.addColorStop(0.5, `rgba(0, 0, 0, ${0.24 * strength})`);
+    grad.addColorStop(1, `rgba(0, 0, 0, ${0.84 * strength})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
     ctx.restore();
   } else if (filter === 'memory-bw') {
     // Grayscale conversion via canvas composite saturation
     ctx.save();
-    ctx.globalCompositeOperation = 'saturation';
-    ctx.fillStyle = 'hsl(0, 0%, 50%)';
-    ctx.fillRect(0, 0, W, H);
-    ctx.globalCompositeOperation = 'source-over';
+    if (!edgesOnly) {
+      ctx.globalCompositeOperation = 'saturation';
+      ctx.fillStyle = 'hsl(0, 0%, 50%)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'source-over';
+    }
     const vig = ctx.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, W * 0.62);
     vig.addColorStop(0, 'rgba(255, 252, 240, 0.04)');
-    vig.addColorStop(1, 'rgba(18, 18, 22, 0.45)');
+    vig.addColorStop(1, `rgba(18, 18, 22, ${0.9 * strength})`);
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, W, H);
     ctx.restore();
+  }
+}
+
+// Where the clips of the last picture are, as fractions of it and from back to front.
+interface ClipBox { id: string; x: number; y: number; width: number; height: number }
+let clipBoxes: ClipBox[] = [];
+
+/** The topmost clip at a point of the picture (0..1). */
+export function clipAtPoint(x: number, y: number): string {
+  const inside = (box: ClipBox) => Math.abs(x - box.x) * 2 <= box.width && Math.abs(y - box.y) * 2 <= box.height;
+  return [...clipBoxes].reverse().find(inside)?.id || '';
+}
+
+// Imported pictures and videos, over the characters and under the subtitles.
+async function drawClipPictures(ctx: CanvasRenderingContext2D, clips: KwsClip[], timeSec: number, playing: boolean, gray = false) {
+  const boxes: ClipBox[] = [];
+  ctx.save();
+  if (gray) ctx.filter = 'grayscale(1)';
+  for (const clip of clips) {
+    if (!clip.src || (clip.kind !== 'image' && clip.kind !== 'video')) continue;
+    const picture = clip.kind === 'image'
+      ? await loadImageCached(clip.src)
+      : await videoFrame(clip.id, clip.src, timeSec - clip.startTime + (clip.trimSec || 0), playing);
+    if (!picture) continue;
+    if (clip.fit === 'cover') {
+      drawCoverImage(ctx, picture, 0, 0, W, H);
+      boxes.push({ id: clip.id, x: 0.5, y: 0.5, width: 1, height: 1 });
+      continue;
+    }
+    const { width, height } = pictureSize(picture);
+    const scale = Math.min((W * 0.5) / width, (H * 0.6) / height) * (clip.scale || 1);
+    ctx.drawImage(picture, (clip.x ?? 0.5) * W - (width * scale) / 2, (clip.y ?? 0.5) * H - (height * scale) / 2, width * scale, height * scale);
+    boxes.push({ id: clip.id, x: clip.x ?? 0.5, y: clip.y ?? 0.5, width: (width * scale) / W, height: (height * scale) / H });
+  }
+  ctx.restore();
+  clipBoxes = boxes;
+}
+
+function drawClipTexts(ctx: CanvasRenderingContext2D, clips: KwsClip[], charById: Map<string, CharacterMeta>, showName: boolean) {
+  for (const clip of clips) {
+    if (clip.kind !== 'text') continue;
+    const meta = charById.get(clip.speaker || '');
+    const place = { x: clip.x ?? 0.5, y: clip.y ?? DEFAULT_TEXT_Y, scale: clip.scale || 1 };
+    const size = drawBilibiliPillSubtitle(ctx, clip.text || '', meta, meta?.name || '', showName && Boolean(meta), place);
+    if (size) clipBoxes.push({ id: clip.id, x: place.x, y: place.y, width: (size.width * place.scale) / W, height: (size.height * place.scale) / H });
   }
 }
 
@@ -415,9 +482,11 @@ export async function composeStudioFrame(
   const speakerMeta = charById.get(beat.speaker);
   const progress = beat.duration > 0 ? Math.min(1, localTime / beat.duration) : 0;
   const is3dBg = beat.background?.type === '3d' && Boolean(beat.background?.value);
-  const bgImg = beat.background?.type === '2d' && beat.background?.value
-    ? await loadImageCached(beat.background.value)
-    : null;
+  const clips = (project.clips || []).filter(clip => isClipActive(clip, timeSec));
+  const bgSrc = beat.background?.type === '2d' ? beat.background.value : '';
+  const bgImg = !bgSrc ? null : mediaKind(bgSrc) === 'video'
+    ? await videoFrame('background', bgSrc, timeSec - backgroundStart(project.beats, index), playing, true)
+    : await loadImageCached(bgSrc);
 
   const talkLevel = sampleLipLevel(beat, timeSec);
   const actors = beat.actors || [];
@@ -730,10 +799,10 @@ export async function composeStudioFrame(
     ctx.restore();
   }
 
+  await drawClipPictures(ctx, clips, timeSec, playing, directWebglActive && beat.filter === 'memory-bw');
+
   // Screen Filter (Memory B&W or Thought Vignette — below subtitles!)
-  if (!(directWebglActive && beat.filter === 'memory-bw')) {
-    drawScreenFilter(ctx, beat.filter);
-  }
+  drawScreenFilter(ctx, beat, directWebglActive);
 
   if (beat.text?.trim()) {
     const speakerLabel = beat.speakerDisplayName || speakerMeta?.name || beat.speaker;
@@ -749,6 +818,8 @@ export async function composeStudioFrame(
       );
     }
   }
+
+  drawClipTexts(ctx, clips, charById, Boolean(project.meta?.showSpeakerTagOnPill));
 
   // Above everything else, as a transition between two clips is in an editor
   drawTransitionOverlay(ctx, project, index, timeSec);
@@ -846,7 +917,9 @@ export async function render2dOverlayOnly(opts: {
       ctx.restore();
     }
 
-    if (beat.filter === 'thought-vignette') drawScreenFilter(ctx, beat.filter);
+    const clips = (project.clips || []).filter(clip => isClipActive(clip, beat.startTime + localTime));
+    await drawClipPictures(ctx, clips, beat.startTime + localTime, false);
+    if (beat.filter === 'thought-vignette') drawScreenFilter(ctx, beat);
 
     if (beat.text?.trim()) {
       const speakerLabel = beat.speakerDisplayName || speakerMeta?.name || beat.speaker;
@@ -863,6 +936,7 @@ export async function render2dOverlayOnly(opts: {
       }
     }
 
+    drawClipTexts(ctx, clips, charById, Boolean(project.meta?.showSpeakerTagOnPill));
     drawTransitionOverlay(ctx, project, project.beats.indexOf(beat), beat.startTime + localTime);
   } finally {
     ctx.restore();

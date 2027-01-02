@@ -36,6 +36,8 @@ description: 使用本地「初星怪文书工坊 (Gakumas KWS Studio)」创作�
 写完工程后，直接调用 `kws_synthesize_tts`（或 `node cli/kws.mjs tts <projectId>`）：
 - 如果本机已启动 Irodori-TTS（配置在 `config/tts.local.json`），将直接合成真实日语 WAV、提取 30Hz 口型包络曲线并按真实音频时长重排全剧时间轴。
 - 如果用户尚未安装 Irodori-TTS，系统会自动按 `mock` 占位模式生成合理时长与口型曲线；等用户装好后再执行一次 `kws_synthesize_tts(force=true)` 即可无缝替换为全剧真实配音！
+- P（`producer`）默认由 VOICEVOX「青山龍星（ノーマル）」配音，需要用户先打开 VOICEVOX；报 `voicevox-offline` 时提醒用户打开软件，不要改成别的声音。
+- 修改工程时保留 `project.clips`（用户放的附加字幕和素材）以及每句的 `voiceVolume`、`filterStrength`。
 
 ### 4. 校验与保护人工修改
 - 交付前必须运行 `kws_validate_project`（或 `node cli/kws.mjs validate <projectId>`），消除错误并处理未转假名的英文单词。

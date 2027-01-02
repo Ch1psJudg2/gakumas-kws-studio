@@ -21,10 +21,10 @@ import { GAKUMAS_TEXTURE_KINDS, GAKUMAS_ACTIVE_TEXTURE_KINDS, materialSpecularSc
 import { injectActorShader } from './gakumas-shader.js?v=20270102-editor-polish';
 import { actorStencilState, classifyActorPass, configureEyeLayer, placeCharacterShadowLight, shouldCastCharacterShadow, shouldReceiveCharacterShadow } from './gakumas-passes.js?v=20261212-eye-highlight-v1';
 import { HairCoverStage } from './gakumas-hair-cover.js?v=20270102-editor-polish';
-import { ACTOR_ADDITIONAL_LIGHTS, GAKUMAS_LOOK, actorEnvironmentSample, actorScenePoint, applyGakumasLookUniforms, applySceneActorUniforms, createActorRoomUniforms, createGakumasLookUniformValues, matcapKeyDirection } from './gakumas-look.js?v=20261212-live-shade-v1';
+import { ACTOR_ADDITIONAL_LIGHTS, GAKUMAS_LOOK, actorEnvironmentSample, actorScenePoint, applyGakumasLookUniforms, applySceneActorUniforms, createActorRoomUniforms, createGakumasLookUniformValues, matcapKeyDirection } from './gakumas-look.js?v=20270102-noon-haze';
 import { aaLevel } from './gakumas-aa.js?v=20261105-aa-level-v1';
-import { setCaptureMotionBlur } from './gakumas-post.js?v=20261123-bloom-square';
-import { StageRenderer } from './stage-renderer.js?v=20270101-lowmem';
+import { setCaptureMotionBlur } from './gakumas-post.js?v=20270102-noon-haze';
+import { StageRenderer } from './stage-renderer.js?v=20270102-noon-haze';
 import { rendererLogicalSize } from './stage-renderer-core.js?v=20261118-live-export-v2';
 import { motionFromPositions } from './gakumas-taa-motion.js?v=20261027-motion-aware-taa-v1';
 import { backgroundDepthBlur, backgroundPanAmount, stagePlateCover, zoomPlateCover } from './beat-player-core.js?v=20270102-editor-polish';

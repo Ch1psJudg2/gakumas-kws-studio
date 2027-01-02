@@ -3,8 +3,8 @@
 // + serialized 1-at-a-time incremental LRU actor/scene pool (max 6 actors, max 2 scenes).
 
 import * as THREE from 'three';
-import { createSceneDirector, setLivePictureOptions } from './live-portrait.js?v=20270102-editor-polish';
-import { BeatScenePool } from './beat-scene-pool.js?v=20270101-fast-gaze';
+import { createSceneDirector, setLivePictureOptions } from './live-portrait.js?v=20270102-noon-haze';
+import { BeatScenePool } from './beat-scene-pool.js?v=20270102-noon-haze';
 import { loadResourceLibrary, canonicalResourceKey } from './asset-runtime.js?v=20270102-editor-polish';
 import { resourceCatalog } from './dialogue-asset-plan.js?v=20270102-editor-polish';
 import { motionAvailability } from './library-client.js?v=20270102-editor-polish';

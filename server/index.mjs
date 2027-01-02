@@ -2,16 +2,19 @@
 // Serves: R2 Disk Cache, Project Store, Irodori-TTS Adapter, Media Library,
 // DMM Read-Only Scanner, FFmpeg 1080p MP4 Export, and Static Studio Frontend.
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 import { createDmmScanner } from './dmm-scanner.mjs';
 import { createExportService } from './export-service.mjs';
 import { compileScriptToProject, createProjectStore, reflowProject, validateProject } from './project-store.mjs';
 import { createR2CacheMirror } from './r2-cache.mjs';
+import { mediaKind } from '../shared/clips.mjs';
 import { createTranslateService } from './translate-service.mjs';
 import { createTtsService, orderBeatsForBatchSynthesis } from './tts-service.mjs';
 import { createUnityHostService } from './unity-host-service.mjs';
@@ -51,6 +54,13 @@ const MIME = {
   '.flac': 'audio/flac',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.m4v': 'video/mp4',
+  '.mkv': 'video/x-matroska',
+  '.aac': 'audio/aac',
+  '.opus': 'audio/ogg',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
   '.vmd': 'application/octet-stream',
@@ -117,13 +127,28 @@ async function serveStaticFile(req, res, filePath) {
     const stat = await fsp.stat(filePath);
     if (!stat.isFile()) return false;
     const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, {
+    const headers = {
       'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Content-Length': stat.size,
       'Cache-Control': ['.html', '.js', '.mjs', '.css', '.json'].includes(ext) ? 'no-cache' : 'public, max-age=300',
-    });
+      'Accept-Ranges': 'bytes',
+    };
+    // Videos can only be sought when parts of the file can be asked for.
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (range && (range[1] || range[2]) && stat.size) {
+      const start = range[1] ? Number(range[1]) : Math.max(0, stat.size - Number(range[2]));
+      const end = range[1] && range[2] ? Math.min(Number(range[2]), stat.size - 1) : stat.size - 1;
+      if (start > end) {
+        res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }).end();
+        return true;
+      }
+      res.writeHead(206, { ...headers, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${stat.size}` });
+      if (req.method === 'HEAD') res.end();
+      else pipeline(fs.createReadStream(filePath, { start, end }), res).catch(() => {});
+      return true;
+    }
+    res.writeHead(200, { ...headers, 'Content-Length': stat.size });
     if (req.method === 'HEAD') res.end();
-    else fs.createReadStream(filePath).pipe(res);
+    else pipeline(fs.createReadStream(filePath), res).catch(() => {});
     return true;
   } catch {
     return false;
@@ -289,6 +314,9 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req);
       return sendJson(res, 200, await ttsService.testConnection(body.config || null));
     }
+    if (p === '/api/tts/voicevox/voices' && req.method === 'POST') {
+      return sendJson(res, 200, { voices: await ttsService.listVoicevox((await readJson(req)).config) });
+    }
     if (p === '/api/tts/synthesize' && req.method === 'POST') {
       const body = await readJson(req);
       const resTts = await ttsService.synthesizeLine(body);
@@ -377,6 +405,40 @@ const server = http.createServer(async (req, res) => {
         name: safeName,
         url: `/media/${group}/${encodeURIComponent(safeName)}`,
       });
+    }
+
+    // Files dropped into the editor: written straight to disk, videos can be large
+    if (p === '/api/media/external/import' && req.method === 'POST') {
+      const wanted = path.basename(url.searchParams.get('name') || '').replace(/[\\/:*?"<>|]/g, '_');
+      if (!mediaKind(wanted)) return sendJson(res, 400, { error: `不支持的文件类型：${wanted}` });
+      const dir = path.join(dirs.mediaDir, 'external');
+      await fsp.mkdir(dir, { recursive: true });
+      const tmp = path.join(dir, `.${crypto.randomUUID()}.tmp`);
+      try {
+        await pipeline(req, fs.createWriteStream(tmp));
+        const { size } = await fsp.stat(tmp);
+        if (!size) return sendJson(res, 400, { error: `文件是空的：${wanted}` });
+        const { name: stem, ext } = path.parse(wanted);
+        let name = wanted;
+        // The same file again is the same asset; another one of that name gets a number.
+        for (let n = 2; ; n += 1) {
+          const existing = await fsp.stat(path.join(dir, name)).catch(() => null);
+          if (!existing || existing.size === size) break;
+          name = `${stem} (${n})${ext}`;
+        }
+        await fsp.rename(tmp, path.join(dir, name));
+        return sendJson(res, 200, { name, kind: mediaKind(name), url: `/media/external/${encodeURIComponent(name)}` });
+      } finally {
+        await fsp.rm(tmp, { force: true });
+      }
+    }
+    if (p.startsWith('/media/external/') && req.method === 'DELETE') {
+      const file = safeSubPath(path.join(dirs.mediaDir, 'external'), p.slice('/media/external/'.length));
+      if (!file) return sendJson(res, 400, { error: '文件名无效' });
+      const users = await projectStore.projectsUsing(p);
+      if (users.length) return sendJson(res, 409, { error: `还在工程“${users[0]}”里使用，请先从时间轴移除并保存` });
+      await fsp.rm(file, { force: true });
+      return sendJson(res, 200, { deleted: p });
     }
 
     // 7. DMM PC Game Read-Only Scanner

@@ -534,7 +534,18 @@ export function sceneFogWithOverride(fog, override = null) {
     if (!fog || !override) return fog;
     const density = finiteNonNegative(override.density, fog.density);
     const maxAmount = Math.min(1, finiteNonNegative(override.maxAmount, fog.maxAmount));
-    return { ...fog, density, maxAmount };
+    return { ...fog, density, maxAmount, color: override.color || fog.color };
+}
+
+// The noon classrooms carry a sky blue haze at the windows that is over five
+// times as strong as the evening one, and dyes half of the picture blue. Keep
+// it as a faint neutral glow.
+const NOON_CLASSROOM = /^env_3d_adv_classroom-.*-noon$/u;
+
+export function sceneFogOverride(sceneId, fog) {
+    if (!NOON_CLASSROOM.test(String(sceneId || '')) || !fog?.enabled) return null;
+    const level = fog.color.reduce((sum, channel) => sum + channel, 0) / 3;
+    return { maxAmount: Math.min(fog.maxAmount, 0.08), color: [level, level, level] };
 }
 
 // ColorUtils.PrepareShadowsMidtonesHighlights: gamma colour to linear plus the

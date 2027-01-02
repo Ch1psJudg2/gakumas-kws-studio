@@ -1,4 +1,4 @@
-import type { CatalogData, KwsProject, MediaLibrary, ProjectSummary, TranslateConfig, TtsConfig } from '../types/project';
+import type { CatalogData, KwsProject, MediaAsset, MediaLibrary, ProjectSummary, TranslateConfig, TtsConfig } from '../types/project';
 
 export class ApiError extends Error {
   constructor(message: string, readonly code = '') {
@@ -57,6 +57,14 @@ export const api = {
     return data as { name: string; url: string };
   },
 
+  importMedia: async (file: File) => {
+    const res = await fetch(`/api/media/external/import?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `导入失败 HTTP ${res.status}`);
+    return data as MediaAsset;
+  },
+  deleteMedia: (url: string) => jsonFetch<{ deleted: string }>(url, { method: 'DELETE' }),
+
   listProjects: () => jsonFetch<{ projects: ProjectSummary[] }>('/api/projects'),
   getProject: (id: string) => jsonFetch<{ project: KwsProject }>(`/api/projects/${encodeURIComponent(id)}`),
   saveProject: (id: string, doc: KwsProject) =>
@@ -96,6 +104,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ config }),
     }),
+  listVoicevoxVoices: (config?: Partial<TtsConfig['voicevox']>) =>
+    jsonFetch<{ voices: Array<{ voice: string; name: string; style: string }> }>('/api/tts/voicevox/voices', { method: 'POST', body: JSON.stringify({ config }) }),
   synthesizeLine: (payload: {
     projectId: string;
     beatId: string;

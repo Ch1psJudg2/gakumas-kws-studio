@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, FolderSearch, RefreshCw, Save, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { VoicevoxSettings } from './VoicevoxSettings';
 import { TranslateSettings, type TranslateSettingsHandle } from './TranslateSettings';
 import type { CharacterMeta, TtsConfig } from '../types/project';
 
@@ -118,7 +119,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, initialTab =
 
         <div className="modal-tabs">
           <button className={`modal-tab ${tab === 'tts' ? 'active' : ''}`} onClick={() => setTab('tts')}>
-            Irodori-TTS 配音
+            配音
           </button>
           <button className={`modal-tab ${tab === 'translate' ? 'active' : ''}`} onClick={() => setTab('translate')}>
             中译日
@@ -143,7 +144,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, initialTab =
                     onChange={e => setConfig({ ...config, mode: e.target.value as TtsConfig['mode'] })}
                   >
                     <option value="mock">占位模式（按台词估算时长 + 口型）</option>
-                    <option value="irodori">本机 Irodori-TTS 实时合成</option>
+                    <option value="irodori">实时合成（Irodori-TTS / VOICEVOX）</option>
                   </select>
                 </div>
                 <div className="field">
@@ -213,23 +214,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ open, initialTab =
                 </code>
               </div>
 
-              <div className="section-title">角色 Voice ID 映射（对应 voices/ 下音源名）</div>
-              <div className="field-grid">
-                {characters.filter(c => c.kind !== 'none').map(ch => (
-                  <div key={ch.id} className="field" style={{ margin: '2px 0' }}>
-                    <label>{ch.name} ({ch.id})</label>
-                    <input
-                      className="input"
-                      placeholder="留空用 none"
-                      value={config.voices?.[ch.id] || ''}
-                      onChange={e => setConfig({
-                        ...config,
-                        voices: { ...config.voices, [ch.id]: e.target.value },
-                      })}
-                    />
-                  </div>
-                ))}
-              </div>
+              <VoicevoxSettings config={config} characters={characters.filter(c => c.kind !== 'none')} onChange={setConfig} />
             </>
           )}
 

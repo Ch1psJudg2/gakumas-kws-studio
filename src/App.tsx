@@ -16,42 +16,56 @@ import {
   SkipBack,
   Subtitles,
   Trash2,
+  Type,
   Undo2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { anchorAt, backgroundStart, isClipActive, mediaKind } from '../shared/clips.mjs';
 import { TRANSITION_SOUND, transitionSounds } from '../shared/transition.mjs';
 import { orderBeatsForBatchSynthesis } from '../shared/voice-order.mjs';
 import { ApiError, api } from './lib/api';
-import { composeStudioFrame, findBeatAtTime } from './lib/compositor';
+import { pauseMedia, playMedia, prepareMedia, readDuration, releaseMedia, setVolume } from './lib/clip-media';
+import { DEFAULT_TEXT_Y, clipAtPoint, composeStudioFrame, findBeatAtTime } from './lib/compositor';
 import { bgmSpans, formatTimecode, localReflow } from './lib/timeline';
 import { UnityStageClient } from './lib/unity-stage-bridge';
 import { AssetBrowser, type AssetKind } from './components/AssetBrowser';
 import { BeatList } from './components/BeatList';
+import { ClipInspector } from './components/ClipInspector';
 import { flushDrafts } from './components/DraftField';
 import { ExportModal } from './components/ExportModal';
 import { Inspector, type InspectorTab } from './components/Inspector';
 import { JobProgress, type Job } from './components/JobProgress';
+import { ASSET_DRAG_TYPE, MediaPanel } from './components/MediaPanel';
 import { NoticeDialog, type Notice } from './components/NoticeDialog';
 import { ScriptImportModal } from './components/ScriptImportModal';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { Timeline } from './components/Timeline';
+import { trackPointer } from './components/VolumeControl';
 import type {
   CatalogData,
+  FilterKind,
   KwsBeat,
+  KwsClip,
   KwsProject,
+  MediaAsset,
   MediaLibrary,
   ProjectSummary,
   StageBridgeAPI,
   TtsConfig,
 } from './types/project';
 
-const LIBRARY_TABS: Array<{ id: 'beats' | AssetKind; label: string }> = [
+type LibraryTab = 'beats' | 'media' | AssetKind;
+const LIBRARY_TABS: Array<{ id: LibraryTab; label: string }> = [
   { id: 'beats', label: '分镜' },
   { id: 'body', label: '动作' },
   { id: 'face', label: '表情' },
   { id: 'sticker', label: '贴纸' },
+  { id: 'media', label: '素材' },
 ];
+const NEW_IMAGE_SEC = 3;
+// Clips are loaded this long before they are due.
+const CLIP_LEAD_SEC = 3;
 const TIMELINE_HEIGHT_KEY = 'kws-timeline-height';
 const MIN_ZOOM = 18;
 const MAX_ZOOM = 160;
@@ -62,6 +76,8 @@ const SAME_EDIT_MS = 900;
 // Lines per translation request: small enough for the progress bar to move.
 const TRANSLATE_STEP = 10;
 
+const NO_ASSETS: MediaAsset[] = [];
+const newClipId = () => `c${crypto.randomUUID().slice(0, 8)}`;
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const insertAt = <T,>(list: T[], index: number, item: T) => [...list.slice(0, index), item, ...list.slice(index)];
 
@@ -112,7 +128,9 @@ export default function App() {
 
   const [selectedBeatId, setSelectedBeatId] = useState('');
   const [playing, setPlaying] = useState(false);
-  const [libraryTab, setLibraryTab] = useState<'beats' | AssetKind>('beats');
+  const [libraryTab, setLibraryTab] = useState<LibraryTab>('beats');
+  const [selectedClipId, setSelectedClipId] = useState('');
+  const [receiving, setReceiving] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('line');
   const [pxPerSec, setPxPerSec] = useState(56);
   const [timelineHeight, setTimelineHeight] = useState(() => Number(localStorage.getItem(TIMELINE_HEIGHT_KEY)) || 276);
@@ -501,6 +519,7 @@ export default function App() {
   }, [pause, renderStill, selectBeat, showPlayhead]);
 
   const seekToBeat = useCallback((beatId: string) => {
+    setSelectedClipId('');
     const beat = projectRef.current?.beats.find(b => b.id === beatId);
     if (beat) seekTo(beat.speechStart ?? beat.startTime, { beatId });
   }, [seekTo]);
@@ -520,6 +539,8 @@ export default function App() {
 
   // Shows a freshly loaded project from its first line.
   const openProject = useCallback((next: KwsProject) => {
+    releaseMedia();
+    setSelectedClipId('');
     undoRef.current = [];
     redoRef.current = [];
     lastEditRef.current = { tag: '', at: 0 };
@@ -574,10 +595,13 @@ export default function App() {
     const step = (now: number) => {
       const proj = projectRef.current;
       if (!proj || !playingRef.current) return;
-      const dt = Math.max(0, Math.min(0.1, (now - lastTs) / 1000));
+      // Real time even when frames are slow, or the picture would fall behind the sound.
+      const elapsed = Math.max(0, Math.min(0.5, (now - lastTs) / 1000));
+      // Hair and clothes take smaller steps, which keeps them calm.
+      const dt = Math.min(0.1, elapsed);
       lastTs = now;
       const from = timeRef.current;
-      const time = from + dt;
+      const time = from + elapsed;
       const total = proj.meta.totalDuration || 0;
       if (time >= total) {
         timeRef.current = total;
@@ -594,8 +618,12 @@ export default function App() {
         spans = bgmSpans(proj);
       }
 
-      const { beat } = findBeatAtTime(proj, time);
+      const { beat, index } = findBeatAtTime(proj, time);
       if (beat) {
+        setVolume(voice, beat.voiceVolume ?? 1);
+        if (beat.background?.type === '2d' && mediaKind(beat.background.value) === 'video') {
+          playMedia('video', 'background', beat.background.value, time - backgroundStart(proj.beats, index), 0, true);
+        }
         selectBeat(beat.id, { background: true });
         const speech = beat.speechStart ?? beat.startTime;
         if (beat.voice?.audioUrl && !beat.voice.mocked && time >= speech && voiceBeatId !== beat.id) {
@@ -609,6 +637,13 @@ export default function App() {
         }
       }
 
+      for (const clip of proj.clips || []) {
+        if (!clip.src || (clip.kind !== 'audio' && clip.kind !== 'video')) continue;
+        if (isClipActive(clip, time)) playMedia(clip.kind, clip.id, clip.src, time - clip.startTime + (clip.trimSec || 0), clip.volume ?? 1);
+        else if (time < clip.startTime && clip.startTime - time < CLIP_LEAD_SEC) prepareMedia(clip.kind, clip.id, clip.src, clip.trimSec || 0);
+      }
+      pauseMedia();
+
       if (sounds.some(sound => sound.time >= from && sound.time < time)) {
         swoosh.currentTime = 0;
         swoosh.play().catch(() => {});
@@ -619,7 +654,7 @@ export default function App() {
         if (!bgm.paused) bgm.pause();
         bgmStart = -1;
       } else {
-        bgm.volume = Math.max(0, Math.min(1, span.volume));
+        setVolume(bgm, span.volume);
         if (bgmStart !== span.start || bgmFile !== span.file) {
           bgmStart = span.start;
           bgmFile = span.file;
@@ -643,6 +678,7 @@ export default function App() {
     return () => {
       cancelAnimationFrame(raf);
       for (const player of [voice, bgm, swoosh]) player.pause();
+      pauseMedia(true);
       fpsWindowStartRef.current = 0;
       fpsFrameCountRef.current = 0;
       if (fpsDisplayRef.current) fpsDisplayRef.current.textContent = '';
@@ -674,6 +710,66 @@ export default function App() {
   const changeBeat = useCallback((beatId: string, updater: (beat: KwsBeat) => KwsBeat, tag?: string) => {
     commitProject(p => ({ ...p, beats: p.beats.map(b => (b.id === beatId ? updater(b) : b)) }), tag);
   }, [commitProject]);
+
+  const changeClip = useCallback((id: string, patch: Partial<KwsClip>, tag?: string) => {
+    commitProject(p => ({
+      ...p,
+      clips: (p.clips || []).map(c => (c.id !== id ? c : {
+        ...c, ...patch, ...(patch.startTime === undefined ? {} : anchorAt(p.beats, patch.startTime)),
+      })),
+    }), tag);
+  }, [commitProject]);
+
+  const handleMoveClip = useCallback((id: string, startSec: number) => {
+    const clip = projectRef.current?.clips?.find(c => c.id === id);
+    const last = (projectRef.current?.meta.totalDuration || 0) - 0.1;
+    // The length is fixed from now on: it must not follow the line it lands in.
+    if (clip) changeClip(id, { startTime: Math.max(0, Math.min(last, startSec)), durationSec: clip.length }, `${id}-move`);
+  }, [changeClip]);
+
+  const handleDeleteClip = useCallback((id: string) => {
+    commitProject(p => ({ ...p, clips: (p.clips || []).filter(c => c.id !== id) }));
+    setSelectedClipId(prev => (prev === id ? '' : prev));
+  }, [commitProject]);
+
+  const handleRaiseClip = useCallback((id: string) => {
+    commitProject(p => ({ ...p, clips: [...(p.clips || [])].sort((a, b) => Number(a.id === id) - Number(b.id === id)) }));
+  }, [commitProject]);
+
+  const handlePickClip = useCallback((clip: KwsClip, seek: boolean) => {
+    setSelectedClipId(clip.id);
+    if (seek && !isClipActive(clip, timeRef.current)) seekTo(clip.startTime);
+  }, [seekTo]);
+
+  const handleAddSubtitle = useCallback(() => {
+    const beat = projectRef.current?.beats.find(b => b.id === selectedRef.current);
+    if (!beat) return;
+    commitProject(p => {
+      const above = (p.clips || []).filter(c => c.kind === 'text' && c.beatId === beat.id).length;
+      const clip: KwsClip = {
+        id: newClipId(), kind: 'text', beatId: beat.id, offsetSec: 0, startTime: 0, length: 0,
+        text: '新字幕', speaker: beat.speaker, x: 0.5, y: Math.max(0.1, DEFAULT_TEXT_Y - above * 0.1), scale: 1,
+      };
+      return { ...p, clips: [...(p.clips || []), clip] };
+    });
+    setInspectorTab('line');
+    seekToBeat(beat.id);
+  }, [commitProject, seekToBeat]);
+
+  const handleVoiceVolume = useCallback((beatId: string, voiceVolume: number) => {
+    changeBeat(beatId, b => ({ ...b, voiceVolume }), `${beatId}:voice-volume`);
+  }, [changeBeat]);
+  const handleMusicVolume = useCallback((beatId: string, volume: number) => {
+    changeBeat(beatId, b => ({ ...b, bgm: { ...b.bgm, volume } }), `${beatId}:bgm-volume`);
+  }, [changeBeat]);
+  const handleShareVoiceVolume = useCallback((voiceVolume: number) => {
+    commitProject(p => ({ ...p, beats: p.beats.map(b => ({ ...b, voiceVolume })) }));
+    showToast('所有句子的配音音量已统一');
+  }, [commitProject, showToast]);
+  const handleShareFilterStrength = useCallback((filter: FilterKind, filterStrength: number) => {
+    commitProject(p => ({ ...p, beats: p.beats.map(b => (b.filter === filter ? { ...b, filterStrength } : b)) }));
+    showToast('暗角强度已统一');
+  }, [commitProject, showToast]);
 
   const travel = useCallback((from: React.RefObject<KwsProject[]>, to: React.RefObject<KwsProject[]>) => {
     flushDrafts();
@@ -737,6 +833,11 @@ export default function App() {
       if (e.code === 'Space') {
         e.preventDefault();
         if (!e.repeat) togglePlay();
+      } else if (selectedClipId && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault();
+        handleDeleteClip(selectedClipId);
+      } else if (selectedClipId && e.key === 'Escape') {
+        setSelectedClipId('');
       } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !isSlider) {
         e.preventDefault();
         const frame = 1 / (projectRef.current?.meta.fps || 60);
@@ -749,7 +850,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [exportOpen, handleRedo, handleSave, handleUndo, notice, scriptOpen, seekTo, settingsOpen, stepBeat, togglePlay]);
+  }, [exportOpen, handleDeleteClip, selectedClipId, handleRedo, handleSave, handleUndo, notice, scriptOpen, seekTo, settingsOpen, stepBeat, togglePlay]);
 
   const selectedBeat = useMemo(
     () => project?.beats.find(b => b.id === selectedBeatId) || project?.beats[0] || null,
@@ -790,7 +891,11 @@ export default function App() {
     const source = projectRef.current?.beats.find(b => b.id === beatId);
     if (!source) return;
     const copy = { ...structuredClone(source), id: `b${String(Date.now()).slice(-8)}`, voice: undefined };
-    commitProject(p => ({ ...p, beats: insertAt(p.beats, p.beats.indexOf(source) + 1, copy) }));
+    commitProject(p => ({
+      ...p,
+      beats: insertAt(p.beats, p.beats.indexOf(source) + 1, copy),
+      clips: (p.clips || []).flatMap(c => (c.kind === 'text' && c.beatId === beatId ? [c, { ...c, id: newClipId(), beatId: copy.id }] : [c])),
+    }));
     seekToBeat(copy.id);
   }, [commitProject, seekToBeat]);
 
@@ -799,7 +904,12 @@ export default function App() {
     const idx = beats.findIndex(b => b.id === beatId);
     if (idx < 0 || beats.length <= 1) return;
     const neighbour = beats[idx + 1] || beats[idx - 1];
-    commitProject(p => ({ ...p, beats: p.beats.filter(b => b.id !== beatId) }));
+    commitProject(p => ({
+      ...p,
+      beats: p.beats.filter(b => b.id !== beatId),
+      // Imported files stay where they are; the subtitles belong to the line.
+      clips: (p.clips || []).filter(c => c.kind !== 'text' || c.beatId !== beatId),
+    }));
     seekToBeat(neighbour.id);
   }, [commitProject, seekToBeat]);
 
@@ -914,7 +1024,13 @@ export default function App() {
       if (stoppedBy || failed.length) {
         const code = stoppedBy instanceof ApiError ? stoppedBy.code : '';
         const kept = made.length ? `\n\n已完成的 ${made.length} 句已经保留，再点一次会接着配剩下的。` : '';
-        if (code === 'tts-offline' || code === 'tts-timeout') {
+        if (code === 'voicevox-offline' || code === 'voicevox-timeout') {
+          setNotice({
+            title: code === 'voicevox-offline' ? 'VOICEVOX 没有打开' : 'VOICEVOX 超时了',
+            message: `${errorText(stoppedBy)}\n请先打开 VOICEVOX 软件，等它启动完再回来配音。${kept}`,
+            settings: { tab: 'tts', label: '去设置检查' },
+          });
+        } else if (code === 'tts-offline' || code === 'tts-timeout') {
           setNotice({
             title: code === 'tts-offline' ? '本地 TTS 服务没有启动' : '本地 TTS 服务超时了',
             message: errorText(stoppedBy)
@@ -1040,10 +1156,139 @@ export default function App() {
     }
   }, [showToast]);
 
+  // Puts assets on the timeline, one after the other.
+  const addAssets = useCallback(async (assets: MediaAsset[], timeSec: number, point?: { x: number; y: number }) => {
+    const beats = projectRef.current?.beats;
+    if (!beats?.length) return;
+    const total = projectRef.current?.meta.totalDuration || 0;
+    let start = Math.max(0, Math.min(total - 0.1, timeSec));
+    const added: KwsClip[] = [];
+    for (const { kind, url, name } of assets) {
+      const sourceSec = kind === 'image' ? 0 : await readDuration(kind, url);
+      if (kind !== 'image' && !sourceSec) {
+        setNotice({ title: '这个文件播放不了', message: `${name}\n编码格式不受支持。请先转成 H.264 的 MP4（视频）或 MP3 / WAV（音频）再导入。` });
+        continue;
+      }
+      const clip: KwsClip = {
+        id: newClipId(), kind, src: url, name, ...anchorAt(beats, start), startTime: start, length: 0, durationSec: sourceSec || NEW_IMAGE_SEC,
+        ...(sourceSec ? { sourceSec, trimSec: 0, volume: 1 } : {}),
+        ...(kind === 'audio' ? {} : { fit: kind === 'video' ? 'cover' as const : 'free' as const, x: point?.x ?? 0.5, y: point?.y ?? 0.5, scale: 1 }),
+      };
+      added.push(clip);
+      start += clip.durationSec!;
+    }
+    if (!added.length) return;
+    commitProject(p => ({ ...p, clips: [...(p.clips || []), ...added] }));
+    setSelectedClipId(added[0].id);
+  }, [commitProject]);
+
+  const handleImport = useCallback(async (files: File[]): Promise<MediaAsset[]> => {
+    const wanted = files.filter(file => mediaKind(file.name));
+    if (files.length && !wanted.length) {
+      showToast('只能导入视频、图片和音频文件');
+      return [];
+    }
+    if (!wanted.length) return [];
+    setLibraryTab('media');
+    showToast(`正在导入 ${wanted.length} 个文件…`);
+    const assets: MediaAsset[] = [];
+    try {
+      for (const file of wanted) assets.push(await api.importMedia(file));
+      showToast(`已导入 ${assets.length} 个素材`);
+    } catch (e) {
+      setNotice({ title: '导入失败', message: errorText(e) });
+    }
+    setMedia((await api.getMedia()).media);
+    return assets;
+  }, [showToast]);
+
+  const handleAddAsset = useCallback((asset: MediaAsset) => void addAssets([asset], timeRef.current), [addAssets]);
+  const handleAssetBackground = useCallback((asset: MediaAsset) => {
+    changeBeat(selectedRef.current, b => ({ ...b, background: { ...b.background, type: '2d', value: asset.url } }));
+    showToast('已设为当前句的背景');
+  }, [changeBeat, showToast]);
+  const handleDeleteAsset = useCallback(async (asset: MediaAsset) => {
+    if (JSON.stringify(projectRef.current).includes(JSON.stringify(asset.url))) {
+      setNotice({ title: '素材正在使用', message: `“${asset.name}”还在当前工程里，请先从时间轴或背景里移除。` });
+      return;
+    }
+    if (!window.confirm(`从素材库删除“${asset.name}”？你电脑上的原文件不受影响。`)) return;
+    try {
+      await api.deleteMedia(asset.url);
+      setMedia((await api.getMedia()).media);
+    } catch (e) {
+      setNotice({ title: '删除失败', message: errorText(e) });
+    }
+  }, []);
+
+  // Files from the desktop, or assets from the panel, dropped anywhere on the window.
+  const dropsAllowed = Boolean(project) && !settingsOpen && !exportOpen && !scriptOpen;
+  useEffect(() => {
+    const carries = (e: DragEvent, type: string) => Boolean(e.dataTransfer?.types.includes(type));
+    const accepts = (e: DragEvent) => carries(e, 'Files') || carries(e, ASSET_DRAG_TYPE);
+    const onDragOver = (e: DragEvent) => {
+      if (!accepts(e)) return;
+      // Also keeps the window from opening the file.
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = dropsAllowed ? 'copy' : 'none';
+      setReceiving(dropsAllowed);
+    };
+    const onDragLeave = (e: DragEvent) => { if (!e.relatedTarget) setReceiving(false); };
+    const onEnd = () => setReceiving(false);
+    const onDrop = async (e: DragEvent) => {
+      if (!accepts(e)) return;
+      e.preventDefault();
+      setReceiving(false);
+      if (!dropsAllowed || !e.dataTransfer) return;
+      const target = e.target as HTMLElement;
+      const inner = target.closest('.timeline-body')?.querySelector('.tl-inner')?.getBoundingClientRect();
+      const view = target.closest('.viewport')?.getBoundingClientRect();
+      const { clientX, clientY } = e;
+      const dragged = e.dataTransfer.getData(ASSET_DRAG_TYPE);
+      const files = [...e.dataTransfer.files];
+      const assets: MediaAsset[] = dragged ? [JSON.parse(dragged)] : await handleImport(files);
+      if (inner) await addAssets(assets, (clientX - inner.left) / pxPerSecRef.current);
+      else if (view) await addAssets(assets, timeRef.current, { x: (clientX - view.left) / view.width, y: (clientY - view.top) / view.height });
+    };
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('dragend', onEnd);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('dragend', onEnd);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [addAssets, dropsAllowed, handleImport]);
+
+  // Clips can be picked up right in the picture.
+  const handleViewportPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const view = e.currentTarget.getBoundingClientRect();
+    const id = clipAtPoint((e.clientX - view.left) / view.width, (e.clientY - view.top) / view.height);
+    setSelectedClipId(id);
+    const clip = projectRef.current?.clips?.find(c => c.id === id);
+    if (!clip || clip.fit === 'cover') return;
+    const from = { x: clip.x ?? 0.5, y: clip.y ?? (clip.kind === 'text' ? DEFAULT_TEXT_Y : 0.5) };
+    const inside = (value: number) => Math.round(Math.max(0, Math.min(1, value)) * 1000) / 1000;
+    pause();
+    trackPointer(e, (dx, dy) => {
+      changeClip(id, { x: inside(from.x + dx / view.width), y: inside(from.y + dy / view.height) }, `${id}-place`);
+    }, () => {});
+  };
+  const handleViewportWheel = (e: React.WheelEvent) => {
+    const clip = projectRef.current?.clips?.find(c => c.id === selectedClipId);
+    if (!clip || clip.kind === 'audio' || clip.fit === 'cover') return;
+    const scale = Math.max(0.2, Math.min(3, (clip.scale || 1) * (e.deltaY < 0 ? 1.06 : 1 / 1.06)));
+    changeClip(clip.id, { scale: Math.round(scale * 100) / 100 }, `${clip.id}-scale`);
+  };
+
   const handlePreviewAudio = useCallback((url: string) => {
     pause();
     const player = (audioPlayerRef.current ??= new Audio());
     player.src = url;
+    setVolume(player, 1);
     player.play().catch(() => {});
   }, [pause]);
 
@@ -1077,10 +1322,18 @@ export default function App() {
   }, [changeBeat]);
 
   const handleScrub = useCallback((timeSec: number, done: boolean) => seekTo(timeSec, { scrubbing: !done }), [seekTo]);
-  const handlePick = useCallback((beatId: string, timeSec: number) => seekTo(timeSec, { beatId }), [seekTo]);
+  const handlePick = useCallback((beatId: string, timeSec: number) => {
+    setSelectedClipId('');
+    seekTo(timeSec, { beatId });
+  }, [seekTo]);
+  const handlePickMusic = useCallback((beatId: string) => {
+    setInspectorTab('audio');
+    seekToBeat(beatId);
+  }, [seekToBeat]);
   const handlePickTransition = useCallback((beatId: string) => {
     const beat = projectRef.current?.beats.find(b => b.id === beatId);
     if (!beat) return;
+    setSelectedClipId('');
     setInspectorTab('picture');
     seekTo(beat.startTime, { beatId });
   }, [seekTo]);
@@ -1104,12 +1357,18 @@ export default function App() {
     window.addEventListener('pointerup', onUp);
   };
 
+  const selectedClip = project?.clips?.find(c => c.id === selectedClipId);
+  const beatSubtitles = useMemo(
+    () => (project?.clips || []).filter(c => c.kind === 'text' && c.beatId === selectedBeat?.id),
+    [project?.clips, selectedBeat?.id],
+  );
+
   const setMeta = (patch: Partial<KwsProject['meta']>) => commitProject(p => ({ ...p, meta: { ...p.meta, ...patch } }));
   const isAdvSubtitle = project?.meta.subtitleStyle === 'game-adv';
   const zoomBy = (factor: number) => setPxPerSec(v => Math.round(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, v * factor))));
 
   return (
-    <div className="kws-shell" style={{ '--timeline-height': `${timelineHeight}px` } as React.CSSProperties}>
+    <div className={`kws-shell${receiving ? ' receiving' : ''}`} style={{ '--timeline-height': `${timelineHeight}px` } as React.CSSProperties}>
       <header className="topbar">
         <div className="brand"><div className="brand-mark">✦</div>初星怪文书工坊</div>
         <select className="select top-project" value={project?.id || ''} onChange={e => void loadProjectById(e.target.value)} title="切换工程">
@@ -1152,6 +1411,14 @@ export default function App() {
               onMove={handleMoveBeat}
               onOpenScriptImport={openScript}
             />
+          ) : libraryTab === 'media' ? (
+            <MediaPanel
+              assets={media?.external || NO_ASSETS}
+              onImport={handleImport}
+              onAdd={handleAddAsset}
+              onUseAsBackground={handleAssetBackground}
+              onDelete={handleDeleteAsset}
+            />
           ) : (
             <AssetBrowser kind={libraryTab} catalog={catalog} actors={selectedBeat?.actors || []} onApply={handleApplyAsset} />
           )}
@@ -1177,7 +1444,7 @@ export default function App() {
           </div>
 
           <section className="preview-area">
-            <div ref={viewportRef} className="viewport">
+            <div ref={viewportRef} className="viewport" onPointerDown={handleViewportPointer} onWheel={handleViewportWheel}>
               {!unityActive && (
                 <>
                   <canvas ref={bgCanvasRef} width={1280} height={720} className="stage-layer" style={{ zIndex: 0 }} />
@@ -1191,8 +1458,17 @@ export default function App() {
           </section>
         </main>
 
-        <Inspector
+        {selectedClip ? (
+          <ClipInspector clip={selectedClip} characters={catalog?.characters || []} onChange={changeClip} onRaise={handleRaiseClip} onDelete={handleDeleteClip} onClose={() => setSelectedClipId('')} />
+        ) : <Inspector
           beat={selectedBeat}
+          subtitles={beatSubtitles}
+          onAddSubtitle={handleAddSubtitle}
+          onChangeClip={changeClip}
+          onPickClip={handlePickClip}
+          onDeleteClip={handleDeleteClip}
+          onShareVoiceVolume={handleShareVoiceVolume}
+          onShareFilterStrength={handleShareFilterStrength}
           tab={inspectorTab}
           onTab={setInspectorTab}
           catalog={catalog}
@@ -1208,7 +1484,7 @@ export default function App() {
           onCaptureCamera={handleCaptureCamera}
           onResetCamera={handleResetCamera}
           onOpenLibrary={setLibraryTab}
-        />
+        />}
       </div>
 
       <div className="splitter" onPointerDown={resizeTimeline} title="拖动调整时间轴高度" />
@@ -1220,6 +1496,7 @@ export default function App() {
             <button className="icon-button" onClick={handleRedo} disabled={!history.redo} title="重做 (Ctrl+Shift+Z)"><Redo2 size={16} /></button>
             <span className="bar-divider" />
             <button className="icon-button" onClick={handleAddBeat} disabled={!project} title="在当前句后新增一段"><Plus size={16} /></button>
+            <button className="icon-button" onClick={handleAddSubtitle} disabled={!selectedBeat} title="给当前画面加一条字幕"><Type size={15} /></button>
             <button className="icon-button" onClick={() => selectedBeat && handleDuplicateBeat(selectedBeat.id)} disabled={!selectedBeat} title="复制当前段"><Copy size={15} /></button>
             <button className="icon-button" onClick={() => selectedBeat && handleDeleteBeat(selectedBeat.id)} disabled={(project?.beats.length || 0) <= 1} title="删除当前段"><Trash2 size={15} /></button>
           </div>
@@ -1247,6 +1524,15 @@ export default function App() {
             characters={catalog?.characters || []}
             selectedBeatId={selectedBeat?.id || ''}
             pxPerSec={pxPerSec}
+            selectedClipId={selectedClipId}
+            receiving={receiving}
+            timeRef={timeRef}
+            onPickClip={handlePickClip}
+            onMoveClip={handleMoveClip}
+            onChangeClip={changeClip}
+            onVoiceVolume={handleVoiceVolume}
+            onMusicVolume={handleMusicVolume}
+            onPickMusic={handlePickMusic}
             playheadRef={playheadRef}
             onPick={handlePick}
             onPickTransition={handlePickTransition}

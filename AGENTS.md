@@ -22,6 +22,10 @@
 - **防卡死显存/内存预算**：必须保持 `DirectLocalResources` 零 Blob 流式解析、贴图最大边长 `1024px`（`public/engine/portrait-texture-budget.js`）、单持久化 `StageRenderer`、串行排队加载、`MAX_LOADED_ACTORS = 6` / `MAX_LOADED_SCENES = 2` 的 LRU 淘汰与 `LivePortraitRuntime.dispose()` 完整几何体/贴图/`ImageBitmap.close()` 销毁；严禁恢复 `BeatPlayerApp.compile()` 全量重编译。
 - **配音与翻译任务**：界面里统一走 `App.tsx` 的 `startJob`，逐句（翻译每 10 句）请求并报告进度，同时只跑一个，停止或出错时保留已完成的句子。配音失败由 `describeTtsFailure` 区分 `tts-offline` / `tts-timeout` / `tts-failed`，页面据此弹窗，不要改回一闪而过的提示。
 - **中译日**：人设、称呼、人名只写在 `config/translation-personas.json`，读音只写在 `config/pronunciation.json`，不要写死在代码里。`ttsSourceText` 记录译文对应的中文；手写的日语没有这个字段，批量翻译不得覆盖。API Key 只存于 `config/translate.local.json`（已忽略），接口不得把它返回给页面。
+- **时间轴素材 `project.clips`**：附加字幕和导入的图片/视频/音频都在这里，以 `beatId + offsetSec` 固定在某一句上；`startTime`/`length` 由 `shared/clips.mjs` 的 `layClips` 计算，前后端共用，不要手写。数组里越靠后，画面上越靠前。导入的文件放在 `media/external/`（不入库）。
+- **音量**：工程里存倍数（1 = 0 dB），界面用 `src/lib/decibel.ts` 换算成 dB。每句配音的音量是 `beat.voiceVolume`，不要放进 `beat.voice`，否则重新配音会丢。预览里超过 1 倍要用 `clip-media.ts` 的 `setVolume`。
+- **VOICEVOX**：角色的 Voice ID 写成 `voicevox:声音名/风格名` 就走 `server/voicevox.mjs`，编号由引擎的 `/speakers` 查得，不要写死。占位模式下所有角色都不出声。
+- **教室（午）的雾**：原始数据会把画面左半边染蓝，`sceneFogOverride` 把它压淡并改成中性色，不要还原。
 - **二次运动物理（头发/裙摆）**：跳转、切拍后必须用 `player.settlePhysics(steps)`（不要裸调 `secondaryMotion.reset()`，否则头发会从建模姿势弹开再掉落）；导出逐帧必须传 `updateFrame(dt, { syncPhysics: true })`，不得依赖异步 worker；听者降频只能限制 `maxFixedSteps`，不足 1/60 s 的余量必须保留（清零会让 >60Hz 屏上的头发冻结）。各角色弹簧参数来自游戏还原数据，不要为“手感”随意改动。
 - **面部特效坐标与遮挡（`facial-effects-stage.js`）**：OBJ 与 prefab 坐标是 Unity 左手系，必须经 `unityTransform()` / `parseObj()` 镜像 X 后再挂到 `Head_Face`；各角色脸型不同，眼泪与 `><`、黑线的网格必须按 `faceTriangles()` 贴合到该角色皮肤，否则会悬空或陷进脸里；特效材质保持 `depthTest: true`，否则会透过头发显示。`><`（`unequal-eyes`）须在绘制期间由 `applyDrawMorphs()` 用游戏原生 `b_eye.eye_014` 隐藏原眼睛，绘制后立即还原权重。
 - **`_def` 贴图编码例外**：仅 `idols/nasr`、`idols/krnh` 两个默认包的 `_def` / `_lyr` 是线性数据，其余（含 `outfits/nasr-*`、`outfits/krnh-*`）均为 sRGB，统一由 `textureUsesColorSpace(kind, url)` 判断。

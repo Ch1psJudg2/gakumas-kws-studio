@@ -68,6 +68,34 @@ export interface KwsSfx {
   volume: number;
 }
 
+// Something placed freely on the timeline: an extra subtitle or an imported file.
+export interface KwsClip {
+  id: string;
+  kind: 'text' | 'image' | 'video' | 'audio';
+  // Pinned to the line it starts in, so that it moves along when timings change.
+  beatId: string;
+  offsetSec: number;
+  // Without a duration it lasts until its line ends.
+  durationSec?: number;
+  // Computed by reflow
+  startTime: number;
+  length: number;
+  // Imported files
+  src?: string;
+  name?: string;
+  sourceSec?: number;
+  trimSec?: number;
+  volume?: number;
+  fit?: 'cover' | 'free';
+  // Extra subtitles
+  text?: string;
+  speaker?: string;
+  // Centre (0..1) and size on screen
+  x?: number;
+  y?: number;
+  scale?: number;
+}
+
 export interface KwsBeat {
   id: string;
   speaker: string;
@@ -91,6 +119,8 @@ export interface KwsBeat {
   transition: TransitionKind;
   transitionDurationSec?: number;
   filter: FilterKind;
+  // 0..1, how dark the edges get
+  filterStrength?: number;
   bgm: {
     action: 'keep' | 'play' | 'stop';
     file: string;
@@ -98,6 +128,7 @@ export interface KwsBeat {
   };
   sfx: KwsSfx[];
   voice?: KwsVoiceData;
+  voiceVolume?: number;
   pauseAfterSec: number;
   manualDurationSec?: number | null;
   manualOverrides?: {
@@ -134,6 +165,7 @@ export interface KwsProject {
   };
   cast: KwsCastMember[];
   beats: KwsBeat[];
+  clips?: KwsClip[];
 }
 
 export interface ProjectSummary {
@@ -155,7 +187,9 @@ export interface TtsConfig {
   applyPronunciationRules: boolean;
   fallbackToMockOnOffline: boolean;
   localActorPackDir?: string;
+  // "voicevox:<voice>/<style>" has VOICEVOX speak instead of Irodori-TTS.
   voices: Record<string, string>;
+  voicevox: { baseUrl: string; speed: number; pitch: number; intonation: number };
   dmmGameDir: string;
   ffmpegPath: string;
   exportEncoder: 'auto' | 'nvenc' | 'libx264';
@@ -213,7 +247,11 @@ export interface MediaLibrary {
   props: Array<{ name: string; url: string }>;
   bgm: Array<{ name: string; url: string }>;
   sfx: Array<{ name: string; url: string }>;
+  external: MediaAsset[];
 }
+
+// A file that the user dropped into the editor.
+export interface MediaAsset { name: string; url: string; kind: 'image' | 'video' | 'audio' }
 
 export interface WindowMetrics {
   bounds: { x: number; y: number; width: number; height: number };

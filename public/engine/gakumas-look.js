@@ -1,5 +1,5 @@
 import * as THREE from './vendor/three/build/three.module.js';
-import { actorEnvironmentSample } from './gakumas-scene-core.js?v=20261123-scsp-bloom-cover';
+import { actorEnvironmentSample } from './gakumas-scene-core.js?v=20270102-noon-haze';
 import { resetRendererCanvasViewport } from './stage-renderer-core.js?v=20261118-live-export-v2';
 
 export { actorEnvironmentSample };

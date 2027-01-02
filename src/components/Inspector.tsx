@@ -1,12 +1,16 @@
 import React, { useMemo } from 'react';
-import { Camera, Languages, Library, Mic, Play, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Camera, Languages, Library, Mic, Play, Plus, RotateCcw, SlidersHorizontal, Trash2, Upload } from 'lucide-react';
+import { mediaKind } from '../../shared/clips.mjs';
+import { DEFAULT_FILTER_STRENGTH } from '../lib/compositor';
 import { DraftField } from './DraftField';
+import { VolumeControl } from './VolumeControl';
 import type {
   CatalogData,
   FilterKind,
   GazeKind,
   KwsActor,
   KwsBeat,
+  KwsClip,
   LayoutKind,
   MediaLibrary,
   MotionEntry,
@@ -42,6 +46,15 @@ interface InspectorProps {
   pronunciation: Array<{ from: string; to: string }>;
   // Changes with the same tag that follow closely become one undo step.
   onChangeBeat: (beatId: string, updater: (beat: KwsBeat) => KwsBeat, tag?: string) => void;
+  // Extra subtitles that start in this line
+  subtitles: KwsClip[];
+  onAddSubtitle: () => void;
+  onChangeClip: (id: string, patch: Partial<KwsClip>, tag?: string) => void;
+  onPickClip: (clip: KwsClip, seek: boolean) => void;
+  onDeleteClip: (id: string) => void;
+  // Gives every line the value that this one has.
+  onShareVoiceVolume: (volume: number) => void;
+  onShareFilterStrength: (filter: FilterKind, strength: number) => void;
   onVoiceLine: (beatId: string) => void;
   onTranslateLine: (beatId: string) => void;
   onPreviewAudio: (url: string) => void;
@@ -197,6 +210,7 @@ const ActorCard: React.FC<ActorCardProps> = ({ actor, index, catalog, onPatch, o
 
 const InspectorBase: React.FC<InspectorProps> = ({
   beat, tab, onTab, catalog, media, job, mockVoice, pronunciation, onChangeBeat, onVoiceLine, onTranslateLine, onPreviewAudio,
+  subtitles, onAddSubtitle, onChangeClip, onPickClip, onDeleteClip, onShareVoiceVolume, onShareFilterStrength,
   onUploadMedia, onCaptureCamera, onResetCamera, onOpenLibrary,
 }) => {
   const characters = catalog?.characters || [];
@@ -286,6 +300,17 @@ const InspectorBase: React.FC<InspectorProps> = ({
               <Field label="中文字幕">
                 <DraftField key={`${beat.id}-text`} multiline value={beat.text} onCommit={v => set({ text: v })} />
               </Field>
+            </Section>
+
+            <Section title="附加字幕" action={<button className="text-button" onClick={onAddSubtitle}><Plus size={12} /> 加一条</button>}>
+              {subtitles.map(clip => (
+                <div key={clip.id} className="subtitle-row">
+                  <DraftField key={`${clip.id}-row`} value={clip.text || ''} placeholder="字幕文字" onCommit={text => onChangeClip(clip.id, { text })} />
+                  <button className="icon-button framed" onClick={() => onPickClip(clip, true)} title="调整位置、颜色和时长"><SlidersHorizontal size={13} /></button>
+                  <button className="icon-button framed" onClick={() => onDeleteClip(clip.id)} title="删除"><Trash2 size={13} /></button>
+                </div>
+              ))}
+              {!subtitles.length && <p className="hint">同一个画面要显示多条字幕时用，只显示文字，不会配音</p>}
             </Section>
 
             <Section
@@ -407,7 +432,7 @@ const InspectorBase: React.FC<InspectorProps> = ({
             <Section title="背景" action={uploadButton('backgrounds', 'image/*', '上传图片')}>
               <div className="segmented">
                 <button className={is3d ? 'active' : ''} onClick={() => { if (!is3d) set({ background: { ...beat.background, type: '3d', value: '' } }); }}>3D 场景</button>
-                <button className={is3d ? '' : 'active'} onClick={() => { if (is3d) set({ background: { ...beat.background, type: '2d', value: '' } }); }}>2D 图片</button>
+                <button className={is3d ? '' : 'active'} onClick={() => { if (is3d) set({ background: { ...beat.background, type: '2d', value: '' } }); }}>图片 / 视频</button>
               </div>
               <Field label={is3d ? '场景' : '图片'}>
                 <select className="select" value={scene} onChange={e => set({ background: { ...beat.background, type: is3d ? '3d' : '2d', value: e.target.value } })}>
@@ -415,7 +440,8 @@ const InspectorBase: React.FC<InspectorProps> = ({
                   {is3d && scene && !(catalog?.scenes || []).some(s => s.id === scene) && <option value={scene}>{scene}</option>}
                   {is3d
                     ? (catalog?.scenes || []).filter(s => s.kind === '3d').map(s => <option key={s.id} value={s.id}>{s.name}</option>)
-                    : (media?.backgrounds || []).map(bg => <option key={bg.url} value={bg.url}>{bg.name}</option>)}
+                    : [...(media?.backgrounds || []), ...(media?.external || []).filter(a => a.kind !== 'audio')]
+                      .map(bg => <option key={bg.url} value={bg.url}>{mediaKind(bg.name) === 'video' ? '▶ ' : ''}{bg.name}</option>)}
                 </select>
               </Field>
             </Section>
@@ -426,6 +452,20 @@ const InspectorBase: React.FC<InspectorProps> = ({
                   <button key={id} className={(beat.filter || 'none') === id ? 'active' : ''} onClick={() => set({ filter: id })}>{label}</button>
                 ))}
               </div>
+              {beat.filter && beat.filter !== 'none' && (
+                <>
+                  <Field label="暗角强度" value={`${Math.round((beat.filterStrength ?? DEFAULT_FILTER_STRENGTH) * 100)}%`}>
+                    <input
+                      type="range" min="0" max="1" step="0.01" value={beat.filterStrength ?? DEFAULT_FILTER_STRENGTH} title="双击恢复默认"
+                      onChange={e => set({ filterStrength: Number(e.target.value) }, 'filter-strength')}
+                      onDoubleClick={() => set({ filterStrength: undefined })}
+                    />
+                  </Field>
+                  <button className="text-button" onClick={() => onShareFilterStrength(beat.filter, beat.filterStrength ?? DEFAULT_FILTER_STRENGTH)}>
+                    套用到所有{beat.filter === 'thought-vignette' ? '内心独白' : '回忆黑白'}
+                  </button>
+                </>
+              )}
             </Section>
 
             <Section
@@ -460,6 +500,9 @@ const InspectorBase: React.FC<InspectorProps> = ({
 
         {tab === 'audio' && (
           <>
+            <Section title="角色配音音量" action={<button className="text-button" onClick={() => onShareVoiceVolume(beat.voiceVolume ?? 1)}>套用到所有句子</button>}>
+              <VolumeControl key={`${beat.id}-voice`} volume={beat.voiceVolume ?? 1} onChange={voiceVolume => set({ voiceVolume }, 'voice-volume')} />
+            </Section>
             <Section title="背景音乐" action={uploadButton('bgm', 'audio/*', '上传')}>
               <div className="segmented">
                 {([['keep', '延续'], ['play', '播放'], ['stop', '停止']] as Array<[KwsBeat['bgm']['action'], string]>).map(([id, label]) => (
@@ -471,11 +514,11 @@ const InspectorBase: React.FC<InspectorProps> = ({
                   <Field label="音乐">
                     <select className="select" value={beat.bgm.file || ''} onChange={e => set({ bgm: { ...beat.bgm, file: e.target.value } })}>
                       <option value="">选择音乐…</option>
-                      {(media?.bgm || []).map(m => <option key={m.url} value={m.url}>{m.name}</option>)}
+                      {[...(media?.bgm || []), ...(media?.external || []).filter(a => a.kind === 'audio')].map(m => <option key={m.url} value={m.url}>{m.name}</option>)}
                     </select>
                   </Field>
-                  <Field label="音量" value={`${Math.round((beat.bgm.volume ?? 0.35) * 100)}%`}>
-                    <input type="range" min="0" max="1" step="0.01" value={beat.bgm.volume ?? 0.35} onChange={e => set({ bgm: { ...beat.bgm, volume: Number(e.target.value) } }, 'bgm-volume')} />
+                  <Field label="音量">
+                    <VolumeControl key={`${beat.id}-bgm`} volume={beat.bgm.volume ?? 0.35} onChange={volume => set({ bgm: { ...beat.bgm, volume } }, 'bgm-volume')} />
                   </Field>
                 </>
               )}

@@ -1,3 +1,4 @@
+import { layClips } from '../../shared/clips.mjs';
 import type { KwsBeat, KwsProject } from '../types/project';
 
 const round = (value: number, digits = 1000) => Math.round(value * digits) / digits;
@@ -30,10 +31,10 @@ export function localReflow(doc: KwsProject): KwsProject {
     const same = (Object.keys(timing) as Array<keyof typeof timing>).every(key => b[key] === timing[key]);
     return same ? b : { ...b, ...timing };
   });
-  return { ...doc, meta: { ...doc.meta, totalDuration: round(cursor) }, beats };
+  return { ...doc, meta: { ...doc.meta, totalDuration: round(cursor) }, beats, clips: layClips(doc.clips, beats) };
 }
 
-export interface BgmSpan { file: string; volume: number; start: number; end: number }
+export interface BgmSpan { beatId: string; file: string; volume: number; start: number; end: number }
 
 // The stretches of time during which a BGM plays, by the rules of the export.
 export function bgmSpans(project: KwsProject): BgmSpan[] {
@@ -45,7 +46,7 @@ export function bgmSpans(project: KwsProject): BgmSpan[] {
     if (open) open.end = beat.startTime;
     open = null;
     if (action === 'play') {
-      open = { file: beat.bgm.file, volume: beat.bgm.volume ?? 0.35, start: beat.startTime, end: project.meta.totalDuration };
+      open = { beatId: beat.id, file: beat.bgm.file, volume: beat.bgm.volume ?? 0.35, start: beat.startTime, end: project.meta.totalDuration };
       spans.push(open);
     }
   }

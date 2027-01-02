@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { layClips, mediaKind } from '../shared/clips.mjs';
 
 export const DEFAULT_PAUSE_AFTER_SEC = 0.35;
 
@@ -76,6 +77,7 @@ export function reflowProject(project) {
       totalDuration: Math.round(cursor * 1000) / 1000,
     },
     beats,
+    clips: layClips(project.clips, beats),
   };
 }
 
@@ -357,6 +359,7 @@ export function compileScriptToProject(rawScript, { title = '新建怪文书', c
     },
     cast,
     beats: mergedBeats,
+    clips: existingProject?.clips || [],
   });
 }
 
@@ -752,7 +755,7 @@ export function createProjectStore({ projectsDir, engineDir, configDir, mediaDir
   }
 
   async function listMedia() {
-    const groups = ['backgrounds', 'props', 'bgm', 'sfx'];
+    const groups = ['backgrounds', 'props', 'bgm', 'sfx', 'external'];
     const out = {};
     for (const g of groups) {
       const dir = path.join(mediaDir, g);
@@ -773,12 +776,25 @@ export function createProjectStore({ projectsDir, engineDir, configDir, mediaDir
       }
       await walk(dir);
       items.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
-      out[g] = items;
+      out[g] = g === 'external'
+        ? items.map(item => ({ ...item, kind: mediaKind(item.name) })).filter(item => item.kind)
+        : items;
     }
     return out;
   }
 
+  /** Titles of the projects that use a media file. */
+  async function projectsUsing(url) {
+    const titles = [];
+    for (const { id, title } of await listProjects()) {
+      const text = await fsp.readFile(projectFile(id).file, 'utf8').catch(() => '');
+      if (text.includes(JSON.stringify(url))) titles.push(title);
+    }
+    return titles;
+  }
+
   return {
+    projectsUsing,
     listProjects,
     getProject,
     saveProject,
