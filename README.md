@@ -1,6 +1,7 @@
 # 初星怪文书工坊 (Gakumas KWS Studio)
 
 专为《学园偶像大师》同人怪文书打造的 **本地 3D 可视化剪辑 + AI Agent 自动化编排 + Irodori-TTS 配音 + 1080p MP4 一键导出** 工作台。
+使用Gemini Carbon和Claude OPUS5.6制作。如果帮到你请给我Star。
 
 ## 核心亮点
 
